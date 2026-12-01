@@ -1,3 +1,15 @@
+### v1.0.30
+*2026-12-01*
+
+- **Holotower TS 2.9's last-read button**: TS adds a "scroll to last read post" button after the ↓ navigation button and moves the row 16px right to make room
+  - With themed icons on, it showed as a second 32px down arrow; it now has its own themed 16px icon, an arrow onto a bar
+  - Without a custom position, the row stays where TS puts it (StyleTower could reset it to the site's old offset); a saved position is put back after TS moves the row, and the position editor and Use Site Default start from TS's placement
+  - Reverse Order still swaps only ↑ and ↓; the last-read button stays at the end
+- **Delete in inlined posts' menus**: TS 2.9 gives inline-quoted posts a menu button that opens the post's own menu, but StyleTower's Delete submenu did not appear there. It now does, for posts on the current board; TS's Copy-text-only menu for posts not on the page is left alone
+- **TS gallery**: its buttons stay TS's white under a StyleTower theme instead of taking the site style's tint, and the autohide quick reply keybind does nothing while the gallery is open
+- Holotower TS 2.9 checked against every StyleTower hook; `reference/holotower-ts/` now holds 2.9, its diff from 2.8 and the updated touchpoints
+- Tests: TS's last-read button with and without a saved position, the editor and site default, its icon and order; Delete in inlined posts' menus and the cases skipped; the gallery button color (218 tests)
+
 ### v1.0.29
 *2026-10-29*
 
