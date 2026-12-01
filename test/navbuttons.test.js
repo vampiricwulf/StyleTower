@@ -3,7 +3,9 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { load, sleep } = require("./harness");
 
-const CUSTOM = JSON.stringify({ scale: 150, x: 40, y: 60, gap: 8, reverse: true });
+const CUSTOM = JSON.stringify({ scale: 150, x: 40, y: 60, gap: 8, reverse: true, anchor: "center" });
+// Saved before placement was centered: x/y were the scaled row's right/bottom edges
+const LEGACY = JSON.stringify({ scale: 150, x: 40, y: 60, gap: 8, reverse: true });
 
 function mouse(w, target, type, x, y) {
     target.dispatchEvent(new w.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 }));
@@ -31,10 +33,33 @@ test("a stored position applies to the buttons at load", async () => {
     assert.equal(box.style.right, "40px");
     assert.equal(box.style.bottom, "60px");
     assert.equal(box.style.getPropertyValue("--st-nav-gap"), "8px");
-    assert.equal(box.style.transform, "scale(1.5)");
+    assert.equal(box.style.transform, "translate(50%, 50%) scale(1.5)", "x/y place the row's center; scaling keeps it there");
+    assert.equal(box.style.transformOrigin, "center");
     assert.ok(box.classList.contains("st-nav-reversed"), "reversed through CSS order, not the flex axis");
     assert.equal(box.style.flexDirection, "", "the site's row stays a row");
     assert.equal(box.style.display, "flex", "the site's display value is left alone");
+});
+
+test("a position saved at the row's corner moves to that row's center, once", async () => {
+    const w = await load({ storage: { "Nav Buttons": LEGACY } });
+    const { $SS } = w.__ST;
+    const box = w.document.getElementById("scroll-buttons");
+    // two 32px arrows 8px apart at 150%: 108px wide, 48px tall
+    assert.equal(box.style.right, "94px", "40 + 108 / 2");
+    assert.equal(box.style.bottom, "84px", "60 + 48 / 2");
+    const saved = JSON.parse($SS.Config.get("Nav Buttons"));
+    assert.deepEqual(saved, { scale: 150, x: 94, y: 84, gap: 8, reverse: true, anchor: "center" }, "converted value stored");
+    $SS.applyNavButtons();
+    assert.equal(box.style.right, "94px", "not converted twice");
+});
+
+test("spacing and TS's extra button grow the row around its center", async () => {
+    const w = await load({ storage: { "Nav Buttons": CUSTOM } });
+    const box = w.document.getElementById("scroll-buttons");
+    addTSLastRead(w, box);
+    await sleep(30);
+    assert.equal(box.style.right, "40px", "the center offset is unchanged by the new button");
+    assert.match(box.style.transform, /^translate\(50%, 50%\)/, "the row is shifted by half its own size, whatever that is");
 });
 
 test("buttons the site adds after load are positioned too", async () => {
@@ -75,9 +100,10 @@ test("the editor previews live, saves on Save, and shows the buttons above the o
     assert.ok(box.classList.contains("st-nav-editing"), "buttons marked as being edited");
     ["nScale", "nX", "nY", "nGap"].forEach(n => assert.equal(ed.querySelector("input[name=" + n + "]").type, "range", n));
     assert.equal(ed.querySelector("input[name=nReverse]").type, "checkbox");
-    // Site defaults are the starting values
-    assert.equal(ed.querySelector("input[name=nX]").value, "20");
-    assert.equal(ed.querySelector("input[name=nY]").value, "35");
+    // The site's placement, as the row's center, is the starting value:
+    // right 20 + half of two 32px buttons, bottom 35 + half of 32px
+    assert.equal(ed.querySelector("input[name=nX]").value, "52");
+    assert.equal(ed.querySelector("input[name=nY]").value, "51");
     assert.equal(ed.querySelector("input[name=nScale]").value, "100");
     const x = ed.querySelector("input[name=nX]");
     x.value = "120";
@@ -141,11 +167,11 @@ test("dragging the buttons while the editor is open moves them and updates the s
     const box = d.getElementById("scroll-buttons");
     mouse(w, box.querySelector("#nav-to-top"), "mousedown", 900, 700);
     mouse(w, d, "mousemove", 800, 600);
-    assert.equal(box.style.right, "120px", "moved left by 100 → 20 + 100 from the right");
-    assert.equal(box.style.bottom, "135px", "moved up by 100 → 35 + 100 from the bottom");
-    assert.equal(ed.querySelector("input[name=nX]").value, "120");
-    assert.equal(ed.querySelector("input[name=nY]").value, "135");
-    assert.equal(ed.querySelector(".mascot-opacity-num[data-for=nX]").value, "120", "typed fields follow a drag");
+    assert.equal(box.style.right, "152px", "moved left by 100 → 52 + 100 from the right");
+    assert.equal(box.style.bottom, "151px", "moved up by 100 → 51 + 100 from the bottom");
+    assert.equal(ed.querySelector("input[name=nX]").value, "152");
+    assert.equal(ed.querySelector("input[name=nY]").value, "151");
+    assert.equal(ed.querySelector(".mascot-opacity-num[data-for=nX]").value, "152", "typed fields follow a drag");
     mouse(w, d, "mouseup", 800, 600);
     const click = new w.MouseEvent("click", { bubbles: true, cancelable: true });
     box.querySelector("#nav-to-top").dispatchEvent(click);
@@ -241,11 +267,11 @@ test("the editor's values step with the arrow keys: 1 per press, 10 with Shift",
     const key = (el, k, shift) => el.dispatchEvent(new w.KeyboardEvent("keydown", { key: k, shiftKey: !!shift, bubbles: true, cancelable: true }));
     const x = ed.querySelector("input[name=nX]");
     key(x, "ArrowRight");
-    assert.equal(x.value, "21");
+    assert.equal(x.value, "53");
     key(x, "ArrowUp", true);
-    assert.equal(x.value, "31");
-    assert.equal(x.parentNode.querySelector(".mascot-opacity-num").value, "31", "the typed field follows");
-    assert.equal(d.getElementById("scroll-buttons").style.right, "31px", "live preview follows");
+    assert.equal(x.value, "63");
+    assert.equal(x.parentNode.querySelector(".mascot-opacity-num").value, "63", "the typed field follows");
+    assert.equal(d.getElementById("scroll-buttons").style.right, "63px", "live preview follows");
     const scaleNum = ed.querySelector(".mascot-opacity-num[data-for=nScale]");
     key(scaleNum, "ArrowDown", true);
     assert.equal(scaleNum.value, "90");
@@ -293,8 +319,11 @@ test("TS's last-read button: the editor starts from, and Use Site Default return
     $SS.options.show();
     d.querySelector("#main-section a[name=navPosition]").click();
     const ed = d.getElementById("st-nav-editor");
-    assert.equal(ed.querySelector("input[name=nX]").value, "4");
-    assert.equal(box.style.right, "4px", "opening the editor does not move the row");
+    // TS's 4px plus half of three themed 32px buttons
+    assert.equal(ed.querySelector("input[name=nX]").value, "52");
+    // The preview centers the row on the same point TS's corner placement gives
+    assert.equal(box.style.right, "52px", "opening the editor does not move the row");
+    assert.equal(box.style.transform, "translate(50%, 50%)");
     const x = ed.querySelector("input[name=nX]");
     x.value = "100";
     x.dispatchEvent(new w.Event("input", { bubbles: true }));

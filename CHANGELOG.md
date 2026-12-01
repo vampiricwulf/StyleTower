@@ -1,3 +1,10 @@
+### v1.0.32
+*2026-11-30*
+
+- **Navigation buttons are placed by their center**: Horizontal and Vertical are now the distances from the window's right and bottom edges to the middle of the row, so changing Spacing or Scale, or TS adding its last-read button, grows the row evenly on both sides instead of only to the left of its right corner
+  - A position saved before this moves once to the center of the two-arrow row it described, so the row stays centered where your ↑ ↓ pair was; the editor starts from the center of the site's (or TS's) own placement
+- Tests: the one-time conversion of an old position, the row keeping its center when TS adds a button, and the editor's centered starting values (220 tests)
+
 ### v1.0.31
 *2026-11-30*
 

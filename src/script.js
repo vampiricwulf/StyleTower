@@ -1271,9 +1271,13 @@
         },
         /* The site's ↑ ↓ navigation buttons (navbuttons.js builds
            #scroll-buttons on thread pages, fixed at right:20px bottom:35px
-           as a flex row): a stored Nav Buttons setting overrides scale,
-           offsets, spacing and order */
+           as a flex row of 32px buttons): a stored Nav Buttons setting
+           overrides scale, placement, spacing and order. Its x/y are the
+           distances from the window's right/bottom edges to the row's
+           CENTER, so spacing, scale and buttons TS adds grow the row evenly
+           around a fixed point instead of off one corner */
         navButtonDefaults: { scale: 100, x: 20, y: 35, gap: 0, reverse: false },
+        navButtonSize: 32,
         /* Holotower TS 2.9 adds a 16px "scroll to last read post" button
            (#nav-to-new) after ↓ and moves the row 16px right so the arrows
            stay where they were; the site's own placement then sits at 4px */
@@ -1281,14 +1285,50 @@
             var d = $SS.navButtonDefaults;
             return box && box.querySelector("#nav-to-new") ? d.x - 16 : d.x;
         },
+        /* Unscaled width of the row: the arrows are 32px, TS's last-read
+           button is its 16px image or, with themed icons, the arrows' 32px */
+        navRowWidth: function (box, gap) {
+            var n = $SS.navButtonSize, w = 0, count = 0;
+            if (!box) return 2 * n + (gap || 0);
+            var themed = document.documentElement.classList.contains("use-sc-icons");
+            Array.prototype.forEach.call(box.children, function (a) {
+                if (a.tagName !== "A") return;
+                w += a.id === "nav-to-new" && !themed ? 16 : n;
+                count++;
+            });
+            return w + Math.max(count - 1, 0) * (gap || 0);
+        },
+        /* Where the site's (and TS's) own placement puts the row's center */
+        navSiteCenter: function (box) {
+            var d = $SS.navButtonDefaults;
+            return {
+                x: $SS.navSiteX(box) + Math.round($SS.navRowWidth(box, 0) / 2),
+                y: d.y + $SS.navButtonSize / 2
+            };
+        },
         navButtonSettings: function () {
             var raw = $SS.conf["Nav Buttons"], s;
             if (!raw) return null;
             try { s = JSON.parse(raw); } catch (e) { return null; }
             if (!s || typeof s !== "object") return null;
             var d = $SS.navButtonDefaults,
-                num = function (v, f) { var n = parseInt(v, 10); return isNaN(n) ? f : n; };
-            return { scale: num(s.scale, d.scale), x: num(s.x, d.x), y: num(s.y, d.y), gap: num(s.gap, d.gap), reverse: s.reverse === true };
+                num = function (v, f) { var n = parseInt(v, 10); return isNaN(n) ? f : n; },
+                out = { scale: num(s.scale, d.scale), x: num(s.x, d.x), y: num(s.y, d.y), gap: num(s.gap, d.gap), reverse: s.reverse === true };
+            if (s.anchor !== "center") {
+                /* Saved before placement was centered: x/y were the
+                   right/bottom edges of the scaled two-arrow row (scaled from
+                   its bottom right corner). Move them to that row's center,
+                   once, so the buttons keep their middle where they were */
+                var k = out.scale / 100;
+                out.x += Math.round(k * (2 * $SS.navButtonSize + out.gap) / 2);
+                out.y += Math.round(k * $SS.navButtonSize / 2);
+                $SS.conf["Nav Buttons"] = $SS.navButtonsJSON(out);
+                $SS.Config.set("Nav Buttons", $SS.conf["Nav Buttons"]);
+            }
+            return out;
+        },
+        navButtonsJSON: function (s) {
+            return JSON.stringify({ scale: s.scale, x: s.x, y: s.y, gap: s.gap, reverse: s.reverse, anchor: "center" });
         },
         applyNavButtons: function (s) {
             var box = document.getElementById("scroll-buttons");
@@ -1311,12 +1351,15 @@
                 return;
             }
             box.classList.add("st-nav-custom");
+            // right/bottom place the row's corner at x/y; translating by half
+            // its own size puts its center there instead, and scaling about
+            // the center keeps it there
             box.style.right = s.x + "px";
             box.style.bottom = s.y + "px";
             box.style.left = "auto";
             box.style.top = "auto";
-            box.style.transform = s.scale !== 100 ? "scale(" + (s.scale / 100) + ")" : "";
-            box.style.transformOrigin = "bottom right";
+            box.style.transform = "translate(50%, 50%)" + (s.scale !== 100 ? " scale(" + (s.scale / 100) + ")" : "");
+            box.style.transformOrigin = "center";
             // Swap the two buttons with CSS order: reversing the flex axis
             // also changes how the row packs and spaces its items
             box.classList.toggle("st-nav-reversed", s.reverse);
@@ -4503,7 +4546,8 @@
                 // The theme and mascot editors share the #overlay2 id; never allow two
                 $("#overlay2").remove();
                 var d = $SS.navButtonDefaults,
-                    cur = $SS.navButtonSettings() || { scale: d.scale, x: $SS.navSiteX(document.getElementById("scroll-buttons")), y: d.y, gap: d.gap, reverse: d.reverse },
+                    site = $SS.navSiteCenter(document.getElementById("scroll-buttons")),
+                    cur = $SS.navButtonSettings() || { scale: d.scale, x: site.x, y: site.y, gap: d.gap, reverse: d.reverse },
                     maxX = Math.max(200, (window.innerWidth || 1024) - 40),
                     maxY = Math.max(200, (window.innerHeight || 768) - 40),
                     slider = $SS.options.sliderRow,
@@ -4511,9 +4555,9 @@
                         "<label class='add-mascot-label mascot-filter-head'><span class='option-title'>Navigation Buttons</span></label>" +
                         "<p class='mascot-hint'>Drag the navigation buttons on the page to place them, or use the sliders.</p>" +
                         slider("Scale", "nScale", cur.scale, 25, 300, "%", "Size of the buttons relative to the site's 32px.") +
-                        slider("Horizontal", "nX", cur.x, 0, maxX, "px", "Distance from the right edge of the window.") +
-                        slider("Vertical", "nY", cur.y, 0, maxY, "px", "Distance from the bottom edge of the window.") +
-                        slider("Spacing", "nGap", cur.gap, 0, 300, "px", "Gap between the buttons (type a larger value for more).") +
+                        slider("Horizontal", "nX", cur.x, 0, maxX, "px", "Distance from the right edge of the window to the buttons' center.") +
+                        slider("Vertical", "nY", cur.y, 0, maxY, "px", "Distance from the bottom edge of the window to the buttons' center.") +
+                        slider("Spacing", "nGap", cur.gap, 0, 300, "px", "Gap between the buttons, spread evenly around their center (type a larger value for more).") +
                         "<label class='add-mascot-label' title='Swap the order of the ↑ and ↓ buttons.'><span class='option-title'>Reverse Order:</span><input type=checkbox name=nReverse" + (cur.reverse ? " checked" : "") + "></label>" +
                         "<div id='st-nav-buttons-container'><a class='options-button' name=nDefault title=\"Forget the custom placement and use the site's.\">Use Site Default</a><a class='options-button' name=nSave>Save</a><a class='options-button' name=nCancel>Cancel</a></div>"),
                     node = div.elems[0],
@@ -4589,7 +4633,7 @@
                 $SS.options.stepWithArrows(node);
                 node.addEventListener("change", preview);
                 $("a[name=nSave]", div).bind("click", function () {
-                    $SS.conf["Nav Buttons"] = JSON.stringify(collect());
+                    $SS.conf["Nav Buttons"] = $SS.navButtonsJSON(collect());
                     $SS.Config.set("Nav Buttons", $SS.conf["Nav Buttons"]);
                     closeEditor();
                 });
