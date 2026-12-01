@@ -1,3 +1,10 @@
+### v1.0.31
+*2026-11-30*
+
+- **TS's last-read button matches the arrows**: its themed icon was drawn at TS's 16px, so it sat small and low beside the 32px ↑ and ↓. It now takes the arrows' 32px box, with the bar tucked under the tip so the arrow keeps nearly their full width
+- **Its hover fade works**: TS fades the button itself on mouseover, which cancelled StyleTower's fade and left the icon unchanged on hover; it now brightens like the arrows
+- Tests: the last-read icon's size and hover override (218 tests)
+
 ### v1.0.30
 *2026-12-01*
 

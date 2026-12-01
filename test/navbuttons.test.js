@@ -304,16 +304,18 @@ test("TS's last-read button: the editor starts from, and Use Site Default return
     assert.ok(!box.classList.contains("st-nav-custom"));
 });
 
-test("TS's last-read button: themed icon at TS's size, and Reverse keeps it outermost", async () => {
+test("TS's last-read button: themed icon at the arrows' size, and Reverse keeps it outermost", async () => {
     const w = await load();
     const vars = w.document.getElementById("sc-theme-vars").textContent;
     assert.match(vars, /--sc-icon-navLastRead:url\("data:image\/svg\+xml,<svg /);
     const fs = require("fs"), path = require("path"), root = require("./harness").ROOT;
     const icons = fs.readFileSync(path.join(root, "src", "css", "Icons.css"), "utf8");
     const rule = icons.slice(icons.indexOf("#scroll-buttons a#nav-to-new::before")).split("}")[0];
-    assert.match(rule, /width:\s*16px/);
-    assert.match(rule, /height:\s*16px/);
+    assert.doesNotMatch(rule, /width|height/, "inherits the arrows' 32px box");
     assert.match(rule, /var\(--sc-icon-navLastRead\)/);
+    // TS's inline mouseover opacity is overridden so the ::before fade shows
+    const anchor = icons.slice(icons.indexOf("#scroll-buttons a#nav-to-new {")).split("}")[0];
+    assert.match(anchor, /opacity:\s*1 !important/);
     const general = fs.readFileSync(path.join(root, "src", "css", "General.css"), "utf8");
     assert.match(general, /#scroll-buttons\.st-nav-reversed > a#nav-to-new \{\s*order: 2;/);
 });
