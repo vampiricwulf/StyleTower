@@ -271,6 +271,54 @@ test("post menu: no Toggle You item (Holotower TS 2.8 ships the (You) checkbox);
     assert.ok(menu.querySelector("[data-cmd='delete-post']"), "Delete submenu added");
 });
 
+function inlineClone(w, board, id) {
+    const d = w.document;
+    const box = d.createElement("div");
+    box.className = "inline-quote-container";
+    box.setAttribute("data-inlined-id", String(id));
+    box.setAttribute("data-board", board);
+    box.innerHTML = '<section class="post reply inline-cloned-post"><p class="intro"><a class="post-btn ts-inline-post-menu-btn post-btn-open" href="#">▶</a></p></section>';
+    d.querySelector("#reply_102 .body").appendChild(box);
+    return box;
+}
+function openMenu(w, attrs) {
+    const menu = w.document.createElement("div");
+    menu.className = "post-menu";
+    for (const k in attrs || {}) menu.setAttribute(k, attrs[k]);
+    menu.innerHTML = '<ul><li class="post-item" id="copy-text">Copy text</li></ul>';
+    w.document.body.appendChild(menu);
+    return menu;
+}
+
+test("post menu: TS 2.9's inline-post menu button gets the Delete submenu for the inlined post", async () => {
+    const w = await load();
+    inlineClone(w, "hlgg", 101);
+    const menu = openMenu(w);
+    await sleep(30);
+    const item = menu.querySelector("[data-cmd='delete-post']");
+    assert.ok(item, "Delete submenu added");
+    assert.equal(item.getAttribute("data-id"), "101");
+});
+
+test("post menu: no Delete in TS's copy-only menu or for another board's inlined post", async () => {
+    let w = await load();
+    inlineClone(w, "hlgg", 999);
+    let menu = openMenu(w, { "data-ts-inline-copy-menu": "true" });
+    await sleep(30);
+    assert.equal(menu.querySelector("[data-cmd='delete-post']"), null, "copy-only menu untouched");
+    w = await load();
+    inlineClone(w, "other", 101);
+    menu = openMenu(w);
+    await sleep(30);
+    assert.equal(menu.querySelector("[data-cmd='delete-post']"), null, "other board skipped");
+});
+
+test("TS 2.9 gallery buttons drop the site style's tint under a StyleTower theme", async () => {
+    const w = await load();
+    const vars = w.document.getElementById("sc-theme-vars").textContent;
+    assert.match(vars, /:root\.oneechan\{[^}]*--ts-gallery-button-color:initial/);
+});
+
 test("header mirroring: TS's hide-on-scroll flips do not drop the page's top padding", async () => {
     // TS adds autohide+scroll to the boardlist while scrolling down and
     // removes them on the way up; mirroring that as the autohide mode would

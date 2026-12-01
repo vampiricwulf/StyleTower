@@ -252,3 +252,68 @@ test("the editor's values step with the arrow keys: 1 per press, 10 with Shift",
     assert.equal(ed.querySelector("input[name=nScale]").value, "90");
     ed.querySelector("a[name=nCancel]").click();
 });
+
+// Holotower TS 2.9 appends a 16px last-read button (#nav-to-new) after ↓ and
+// moves the row 16px right by lowering its inline right offset
+function addTSLastRead(w, box) {
+    const right = parseFloat(w.getComputedStyle(box).right);
+    if (Number.isFinite(right)) box.style.right = (right - 16) + "px";
+    const a = w.document.createElement("a");
+    a.id = "nav-to-new";
+    a.innerHTML = '<img alt="Scroll to last read post">';
+    box.querySelector("#nav-to-bottom").insertAdjacentElement("afterend", a);
+    return a;
+}
+
+test("TS's last-read button: without a stored position its shifted row is left alone", async () => {
+    const w = await load();
+    const box = w.document.getElementById("scroll-buttons");
+    addTSLastRead(w, box);
+    await sleep(30);
+    assert.equal(box.style.right, "4px", "TS's placement kept");
+    assert.ok(!box.classList.contains("st-nav-custom"));
+});
+
+test("TS's last-read button: a stored position is put back over TS's shift", async () => {
+    const w = await load({ storage: { "Nav Buttons": CUSTOM } });
+    const box = w.document.getElementById("scroll-buttons");
+    assert.equal(box.style.right, "40px");
+    addTSLastRead(w, box);
+    assert.equal(box.style.right, "24px", "TS shifted it");
+    await sleep(30);
+    assert.equal(box.style.right, "40px", "stored placement restored");
+});
+
+test("TS's last-read button: the editor starts from, and Use Site Default returns to, TS's placement", async () => {
+    const w = await load();
+    const { $SS } = w.__ST;
+    const d = w.document;
+    const box = d.getElementById("scroll-buttons");
+    addTSLastRead(w, box);
+    $SS.options.show();
+    d.querySelector("#main-section a[name=navPosition]").click();
+    const ed = d.getElementById("st-nav-editor");
+    assert.equal(ed.querySelector("input[name=nX]").value, "4");
+    assert.equal(box.style.right, "4px", "opening the editor does not move the row");
+    const x = ed.querySelector("input[name=nX]");
+    x.value = "100";
+    x.dispatchEvent(new w.Event("input", { bubbles: true }));
+    assert.equal(box.style.right, "100px");
+    ed.querySelector("a[name=nDefault]").click();
+    assert.equal(box.style.right, "4px", "back to TS's placement, not the site's 20px");
+    assert.ok(!box.classList.contains("st-nav-custom"));
+});
+
+test("TS's last-read button: themed icon at TS's size, and Reverse keeps it outermost", async () => {
+    const w = await load();
+    const vars = w.document.getElementById("sc-theme-vars").textContent;
+    assert.match(vars, /--sc-icon-navLastRead:url\("data:image\/svg\+xml,<svg /);
+    const fs = require("fs"), path = require("path"), root = require("./harness").ROOT;
+    const icons = fs.readFileSync(path.join(root, "src", "css", "Icons.css"), "utf8");
+    const rule = icons.slice(icons.indexOf("#scroll-buttons a#nav-to-new::before")).split("}")[0];
+    assert.match(rule, /width:\s*16px/);
+    assert.match(rule, /height:\s*16px/);
+    assert.match(rule, /var\(--sc-icon-navLastRead\)/);
+    const general = fs.readFileSync(path.join(root, "src", "css", "General.css"), "utf8");
+    assert.match(general, /#scroll-buttons\.st-nav-reversed > a#nav-to-new \{\s*order: 2;/);
+});

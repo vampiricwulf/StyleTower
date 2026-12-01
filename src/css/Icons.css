@@ -97,3 +97,10 @@
 :root.use-sc-icons #scroll-buttons a#nav-to-top::before {
   transform: rotate(180deg);
 }
+/* Holotower TS 2.9's last-read button: a 16px arrow onto a line, bottom
+   aligned like TS's own 16px image */
+:root.use-sc-icons #scroll-buttons a#nav-to-new::before {
+  width: 16px;
+  height: 16px;
+  background-image: var(--sc-icon-navLastRead);
+}

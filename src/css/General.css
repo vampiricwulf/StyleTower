@@ -504,6 +504,10 @@ video.st-thumb-video {
 #scroll-buttons.st-nav-reversed > a#nav-to-top {
   order: 1;
 }
+/* Reverse swaps the arrows only: TS's last-read button stays outermost */
+#scroll-buttons.st-nav-reversed > a#nav-to-new {
+  order: 2;
+}
 #scroll-buttons.st-nav-editing {
   z-index: 130 !important;
   cursor: move;

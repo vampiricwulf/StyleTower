@@ -981,6 +981,8 @@
                     document.addEventListener("keydown", function (e) {
                         var tag = e.target.tagName;
                         if (tag === "INPUT" || tag === "TEXTAREA" || !e.key) return;
+                        // TS 2.9's gallery covers the page; the form stays put
+                        if (document.querySelector("#ts-gallery[open]")) return;
                         var kb = { ctrl: false, alt: false, shift: false, key: "q" };
                         try {
                             var ts = JSON.parse(localStorage.getItem("Thread Settings") || "{}");
@@ -1204,6 +1206,7 @@
                 "--sc-icon-backlink:url(\"data:image/svg+xml," + t.icons.backlink + "\");" +
                 "--sc-icon-downArrow:url(\"data:image/svg+xml," + t.icons.downArrow + "\");" +
                 "--sc-icon-navArrow:url(\"data:image/svg+xml," + t.icons.navArrow + "\");" +
+                "--sc-icon-navLastRead:url(\"data:image/svg+xml," + t.icons.navLastRead + "\");" +
                 "--sc-icon-threadClosed:url(\"data:image/svg+xml," + t.icons.threadClosed + "\");" +
                 "--sc-icon-threadPinned:url(\"data:image/svg+xml," + t.icons.threadPinned + "\");" +
                 "--sc-icon-menu:url(\"data:image/svg+xml," + t.icons.menuIcon.replace("currentColor", "rgb(" + t.headerLColor.rgb + ")") + "\");" +
@@ -1222,7 +1225,11 @@
                 ":root.oneechan{--ts-hover-color:" + t.linkHColor.hex + ";--ts-mentioned-hover-color:" + t.linkHColor.hex + ";--ts-post-no-hover-color:" + t.linkHColor.hex + ";" +
                 // TS's Oekaki panel samples a reply's background, which Reply
                 // Opacity can make translucent over the page; paint it solid
-                "--ts-post-bg-color:" + t.mainColor.hex + ";--ts-post-bg-image:none;--ts-post-text-color:" + t.textColor.hex + ";--ts-post-border-color:1px solid " + t.brderColor.hex + "}" +
+                "--ts-post-bg-color:" + t.mainColor.hex + ";--ts-post-bg-image:none;--ts-post-text-color:" + t.textColor.hex + ";--ts-post-border-color:1px solid " + t.brderColor.hex + ";" +
+                // TS 2.9's gallery tints its buttons per site style; it always
+                // sits on a dark overlay, so drop the site style's tint and
+                // keep TS's white rather than a theme color that may be dark
+                "--ts-gallery-button-color:initial}" +
                 ($SS.conf && $SS.conf["QR Button Image"] ?
                     "a.quick-reply-btn img{display:none}" +
                     "a.quick-reply-btn::before{content:'';display:block;width:64px;height:64px;" +
@@ -1267,6 +1274,13 @@
            as a flex row): a stored Nav Buttons setting overrides scale,
            offsets, spacing and order */
         navButtonDefaults: { scale: 100, x: 20, y: 35, gap: 0, reverse: false },
+        /* Holotower TS 2.9 adds a 16px "scroll to last read post" button
+           (#nav-to-new) after ↓ and moves the row 16px right so the arrows
+           stay where they were; the site's own placement then sits at 4px */
+        navSiteX: function (box) {
+            var d = $SS.navButtonDefaults;
+            return box && box.querySelector("#nav-to-new") ? d.x - 16 : d.x;
+        },
         navButtonSettings: function () {
             var raw = $SS.conf["Nav Buttons"], s;
             if (!raw) return null;
@@ -1282,9 +1296,11 @@
             if (s === undefined) s = $SS.navButtonSettings();
             var d = $SS.navButtonDefaults;
             if (!s) {
-                // Back to what navbuttons.js set inline
+                // Never placed by us: leave the site's (and TS's) values be
+                if (!box.classList.contains("st-nav-custom")) return;
+                // Back to what navbuttons.js (and TS) set inline
                 box.classList.remove("st-nav-custom");
-                box.style.right = d.x + "px";
+                box.style.right = $SS.navSiteX(box) + "px";
                 box.style.bottom = d.y + "px";
                 box.style.left = "";
                 box.style.top = "";
@@ -1308,10 +1324,22 @@
         },
         initNavButtons: function () {
             if (!$SS.location.reply) return;
-            if (document.getElementById("scroll-buttons")) { $SS.applyNavButtons(); return; }
+            var ready = function (box) {
+                $SS.applyNavButtons();
+                // TS adds its last-read button later and shifts the row's
+                // inline right offset; put a stored placement back over it
+                if (box._stNavObserved || typeof MutationObserver === "undefined") return;
+                box._stNavObserved = true;
+                new MutationObserver(function () {
+                    if (!box.classList.contains("st-nav-editing") && $SS.navButtonSettings())
+                        $SS.applyNavButtons();
+                }).observe(box, { childList: true });
+            };
+            var box = document.getElementById("scroll-buttons");
+            if (box) { ready(box); return; }
             if ($SS._navWait) return;
             $SS._navWait = true;
-            $.waitFor("#scroll-buttons", function () { $SS.applyNavButtons(); });
+            $.waitFor("#scroll-buttons", ready);
         },
         moveOPFiles: function (root) {
             // vichan puts the OP file block outside div.post.op; move it inside
@@ -2321,12 +2349,23 @@
         getOpenMenuPostId: function () {
             var btn = document.querySelector(".post-btn-open");
             var post = btn && btn.closest(".post");
-            if (!post || !post.id) return null;
-            return post.id.replace(/^(?:reply_|op_)/, "") || null;
+            if (!post) return null;
+            if (post.id) return post.id.replace(/^(?:reply_|op_)/, "") || null;
+            // Holotower TS 2.9 gives inline-quoted posts a menu button that
+            // opens the live post's menu; the clone has no id, its container
+            // names the post. Another board's post has no live menu to join
+            var inline = post.classList.contains("inline-cloned-post") && post.closest(".inline-quote-container[data-inlined-id]");
+            if (!inline) return null;
+            var board = inline.getAttribute("data-board");
+            if (board && $SS.location.board && board !== $SS.location.board) return null;
+            var id = inline.getAttribute("data-inlined-id");
+            return /^\d+$/.test(id) ? id : null;
         },
         insertDeletePost: function (menu) {
             menu = menu || document.querySelector(".post-menu");
             if (!menu || menu.querySelector("[data-cmd='delete-post']")) return;
+            // TS's Copy-text-only menu for an inlined post that is not on the page
+            if (menu.getAttribute("data-ts-inline-copy-menu") === "true") return;
             var ul = menu.querySelector("ul");
             if (!ul) return;
             var postId = $SS.getOpenMenuPostId();
@@ -4464,18 +4503,18 @@
                 // The theme and mascot editors share the #overlay2 id; never allow two
                 $("#overlay2").remove();
                 var d = $SS.navButtonDefaults,
-                    cur = $SS.navButtonSettings() || { scale: d.scale, x: d.x, y: d.y, gap: d.gap, reverse: d.reverse },
+                    cur = $SS.navButtonSettings() || { scale: d.scale, x: $SS.navSiteX(document.getElementById("scroll-buttons")), y: d.y, gap: d.gap, reverse: d.reverse },
                     maxX = Math.max(200, (window.innerWidth || 1024) - 40),
                     maxY = Math.max(200, (window.innerHeight || 768) - 40),
                     slider = $SS.options.sliderRow,
                     div = $("<div id='st-nav-editor' class='dialog'>").html(
                         "<label class='add-mascot-label mascot-filter-head'><span class='option-title'>Navigation Buttons</span></label>" +
-                        "<p class='mascot-hint'>Drag the ↑ ↓ buttons on the page to place them, or use the sliders.</p>" +
+                        "<p class='mascot-hint'>Drag the navigation buttons on the page to place them, or use the sliders.</p>" +
                         slider("Scale", "nScale", cur.scale, 25, 300, "%", "Size of the buttons relative to the site's 32px.") +
                         slider("Horizontal", "nX", cur.x, 0, maxX, "px", "Distance from the right edge of the window.") +
                         slider("Vertical", "nY", cur.y, 0, maxY, "px", "Distance from the bottom edge of the window.") +
-                        slider("Spacing", "nGap", cur.gap, 0, 300, "px", "Gap between the two buttons (type a larger value for more).") +
-                        "<label class='add-mascot-label' title='Swap the order of the two buttons.'><span class='option-title'>Reverse Order:</span><input type=checkbox name=nReverse" + (cur.reverse ? " checked" : "") + "></label>" +
+                        slider("Spacing", "nGap", cur.gap, 0, 300, "px", "Gap between the buttons (type a larger value for more).") +
+                        "<label class='add-mascot-label' title='Swap the order of the ↑ and ↓ buttons.'><span class='option-title'>Reverse Order:</span><input type=checkbox name=nReverse" + (cur.reverse ? " checked" : "") + "></label>" +
                         "<div id='st-nav-buttons-container'><a class='options-button' name=nDefault title=\"Forget the custom placement and use the site's.\">Use Site Default</a><a class='options-button' name=nSave>Save</a><a class='options-button' name=nCancel>Cancel</a></div>"),
                     node = div.elems[0],
                     collect = function () {
@@ -6495,6 +6534,10 @@
                 // become a gap on one side or the other depending on the order
                 navArrow: "<svg viewBox='6.5 7.5 19 17' preserveAspectRatio='xMidYMid meet' xmlns='http://www.w3.org/2000/svg'>" +
                     "<path fill='rgb(" + this.tripColor.rgb + ")' d='M8.037,11.166L14.5,22.359c0.825,1.43,2.175,1.43,3,0l6.463-11.194c0.826-1.429,0.15-2.598-1.5-2.598H9.537C7.886,8.568,7.211,9.737,8.037,11.166z'/></svg>",
+                // The nav arrow onto a bar: Holotower TS's scroll to last read post
+                navLastRead: "<svg viewBox='6.5 7.5 19 22' preserveAspectRatio='xMidYMid meet' xmlns='http://www.w3.org/2000/svg'>" +
+                    "<path fill='rgb(" + this.tripColor.rgb + ")' d='M8.037,11.166L14.5,22.359c0.825,1.43,2.175,1.43,3,0l6.463-11.194c0.826-1.429,0.15-2.598-1.5-2.598H9.537C7.886,8.568,7.211,9.737,8.037,11.166z'/>" +
+                    "<rect fill='rgb(" + this.tripColor.rgb + ")' x='7.5' y='26' width='17' height='3' rx='1.5'/></svg>",
                 options: "<svg viewBox='0 0 30 30' preserveAspectRatio='xMidYMid meet' xmlns='http://www.w3.org/2000/svg'>" +
                     "<path fill='rgb(" + this.headerLColor.rgb + ")' d='M15,10.5c-2.485,0-4.5,2.015-4.5,4.5s2.015,4.5,4.5,4.5s4.5-2.015,4.5-4.5S17.485,10.5,15,10.5z M27.5,17.16v-4.32l-3.02-0.5c-0.22-0.79-0.53-1.54-0.94-2.24l1.78-2.49l-3.05-3.05l-2.49,1.78c-0.7-0.4-1.45-0.72-2.24-0.94L16.16,2.4h-4.32l-0.5,3.02c-0.79,0.22-1.54,0.53-2.24,0.94L6.61,4.58L3.56,7.63l1.78,2.49c-0.4,0.7-0.72,1.45-0.94,2.24l-3.02,0.5v4.32l3.02,0.5c0.22,0.79,0.53,1.54,0.94,2.24l-1.78,2.49l3.05,3.05l2.49-1.78c0.7,0.4,1.45,0.72,2.24,0.94l0.5,3.02h4.32l0.5-3.02c0.79-0.22,1.54-0.53,2.24-0.94l2.49,1.78l3.05-3.05l-1.78-2.49c0.4-0.7,0.72-1.45,0.94-2.24L27.5,17.16z'/></svg>"
             };
