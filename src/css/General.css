@@ -763,3 +763,25 @@ video.st-thumb-video {
 :root.mascot-dim #styletower-mascots:hover {
   opacity: 1;
 }
+/* Decode Base64: a decoded run is tinted and underlined in the link color;
+   clicked, it shows its original (one side is in the page at a time) */
+.st-b64 {
+  cursor: pointer;
+  border-bottom: 1px dotted var(--sc-linkColor);
+  background: color-mix(in srgb, var(--sc-linkColor) 12%, transparent);
+  border-radius: 3px;
+  padding: 0 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.st-b64:focus-visible {
+  outline: 1px solid var(--sc-linkColor);
+}
+.st-b64.st-b64-original {
+  background: transparent;
+  border-bottom-style: dashed;
+}
+.st-b64 > .st-b64-orig {
+  font-family: monospace;
+  word-break: break-all;
+}

@@ -1,3 +1,15 @@
+### v1.0.39
+*2026-12-02*
+
+- **Decode Base64** (new integration, on by default): Base64 text in posts shows decoded, tinted and underlined in the link color. Click it (or focus it and press Enter) to switch between the decoded text and the original. Based on a community decoder script, reworked:
+  - Nothing is lost: only the side on screen is in the page, so TS's Copy text and reply notifications get what you see, and turning the option off puts every original back
+  - Few false positives: a token must be clean Base64 that decodes to readable text. Keysmash, hashes, digit runs and stretched words ("cuuuuute") stay as typed, and links, URLs, domain paths and addresses are never touched. A sweep of saved Holotower threads decoded nothing by mistake
+  - Short Japanese (ぺこ, 草草), emoji sequences, joiners and combining-mark scripts decode
+  - Layered encodings unwrap (the tooltip says how many layers). Links in the decoded text become clickable, ending at CJK punctuation and keeping balanced parentheses; decoded markup stays text
+  - Clicking to select (double-click, drag, shift or modifier clicks) does not toggle; hover previews and inline quotes toggle too
+  - New posts and bodies TS refills are decoded through the existing page observer, in one pass that stays linear on long posts
+- Tests: decoding, toggling, false-positive classes, Unicode cases, link endings, live on/off and later posts (283 tests)
+
 ### v1.0.38
 *2026-12-02*
 

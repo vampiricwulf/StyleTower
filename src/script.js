@@ -275,6 +275,7 @@
         ":: Integrations": ["header", ""],
         "Auto Scroll": [true, "Scroll to new posts only when already at the bottom of the thread. Ported from Holotower Auto Scroll."],
         "Sauce Links": [true, "Add X, Bluesky and pixiv sauce links to files named the way Holotower TS names URL uploads. Ported from Holotower X/BSKY Sauce."],
+        "Decode Base64": [true, "Show Base64 text in posts decoded and marked; click it to switch between the decoded and the original text. Links in it become clickable and layered encodings are unwrapped. Never touches links or URLs. Based on a community Base64 decoder script."],
         "Catalog Highlights": [true, "Highlight and pin catalog threads via the Pin Settings button in the catalog. Ported from Holotower Catalog Highlights and Pin."],
         "Emote Previews": [true, "Hover an emote to see it enlarged beside the cursor, with its :code:. Clicking one in a post can paste or copy the code (options below). Ported from Holotower emote changes.", null, true],
         "Click to Paste Emote": [true, "Clicking an emote in a post types its :code: into the quick reply where the caret is, opening the quick reply first in a thread; on index pages, into one that is already open.", "Emote Previews", true, true],
@@ -865,6 +866,11 @@
                                 continue;
                             }
                             if (realPost(node, target) && threads.indexOf(target) === -1) threads.push(target);
+                            // A post body refilled in place (TS's archive dummy
+                            // takes the real post's innerHTML): decode it too
+                            if (cl.contains("body") && $SS._initDone && $SS.integrations.b64.on &&
+                                target.nodeType === 1 && target.classList.contains("post"))
+                                $SS.integrations.b64.sweep(node);
                             var canHavePosts = node.nodeName !== "SCRIPT" && node.nodeName !== "STYLE" &&
                                 node.nodeName !== "LINK" && node.nodeName !== "META" && node.nodeName !== "BR";
                             // Everything below looks only for the things in
@@ -3051,6 +3057,9 @@
                 if ($SS.conf["Sauce Links"] && !I._sauce) { I._sauce = true; I.initSauceLinks(); }
                 if ($SS.conf["Catalog Highlights"] && $SS.location.catalog && !I._catalog) { I._catalog = true; I.initCatalogHighlights(); }
                 if ($SS.conf["Emote Previews"] && !I._emotes) { I._emotes = true; I.initEmotePreviews(); }
+                // Live both ways: off puts every original back
+                if ($SS.conf["Decode Base64"] && !$SS.location.catalog) I.b64.start();
+                else I.b64.stop();
                 // Switched off live: the listeners stay (they read the option
                 // per event) but a preview that is up comes down now
                 if (!$SS.conf["Emote Previews"] && I._emoteHide) I._emoteHide();
@@ -3061,6 +3070,283 @@
                 var I = $SS.integrations;
                 if (I._sauceSweep) I._sauceSweep(node);
                 if (I._autoScrollNode) I._autoScrollNode(node);
+                if (I.b64.on) I.b64.sweep(node);
+            },
+
+            /* Base64 in posts, decoded in place (from a community decoder
+               script, reworked):
+               - nothing is lost: each decoded run is a span.st-b64 carrying
+                 both texts as attributes (clones keep them) and showing one,
+                 so the post's text, TS's Copy text and its notifications read
+                 what is on screen; a click toggles, and turning the option
+                 off puts the original text nodes back
+               - few false positives: a token must be valid Base64 of one
+                 alphabet with sane padding, decode to strict UTF-8 and read
+                 as text (no control or unassigned characters, mostly letters
+                 and digits). A token in one letter case (keysmash, hex, digit
+                 runs, "cuuuuute") must decode to plain words or pure CJK, and
+                 a short one only to kana/kanji. Links, URLs, domain paths and
+                 addresses are never decoded
+               - layered encodings unwrap (up to 10 layers); http(s) links in
+                 the result become real links; everything is built from text
+                 nodes, so decoded markup stays text
+               - linear in the post's length; later posts come through the
+                 main observer, no observer or jQuery hook of its own */
+            b64: {
+                on: false,
+                TOKEN: "[A-Za-z0-9+/_=-]{8,}",
+                MAX_LAYERS: 10,
+                TITLE: "Base64, decoded. Click for the original",
+                _re: null,
+                re: function () {
+                    // Built at runtime: the minifier predates \p{...} escapes
+                    var B = $SS.integrations.b64;
+                    if (!B._re) B._re = {
+                        // Joiners and soft hyphens are ordinary in Persian,
+                        // Indic scripts and emoji; other format characters not
+                        bad: new RegExp("[\\u0000-\\u0008\\u000B\\u000C\\u000E-\\u001F\\u007F-\\u009F\\uFFFD]|\\p{Co}|\\p{Cn}|\\p{Cs}|(?![\\u200C\\u200D\\u00AD])\\p{Cf}", "u"),
+                        text: new RegExp("^[\\p{L}\\p{M}\\p{N}\\p{P}\\p{S}\\p{Zs}\\t\\n\\r\\u200C\\u200D\\u00AD]+$", "u"),
+                        word: new RegExp("[\\p{L}\\p{M}\\p{N}]", "gu"),
+                        // Non-ASCII "words": emoji, flags, full-width punctuation too
+                        wide: new RegExp("[\\p{L}\\p{M}\\p{N}\\p{Extended_Pictographic}\\p{RI}\\u200C\\u200D\\uFE0F\\u3000-\\u303F\\uFF01-\\uFF0F\\uFF1A-\\uFF20]", "gu"),
+                        cjk: new RegExp("^[\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\u30FC]{2,}$", "u"),
+                        cjkText: new RegExp("^[\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}\\p{M}\\u3000-\\u303F\\uFF01-\\uFF5E\\u30FC]+$", "u"),
+                        same: new RegExp("^(.)\\1*$", "u"),
+                        // Plain words: "Have", "HELLO WORLD", "wake up 2"
+                        latin: /^(?:[a-z]+|[A-Z]+|[A-Z][a-z]+|[0-9]+)(?: (?:[a-z]+|[A-Z]+|[A-Z][a-z]+|[0-9]+))*[.,!?']*$/
+                    };
+                    return B._re;
+                },
+                // Does a decoded string read as text?
+                plausible: function (s, tokenLength) {
+                    var R = $SS.integrations.b64.re();
+                    if (!s || R.bad.test(s) || !R.text.test(s)) return false;
+                    var chars = Array.from(s).length;
+                    if (/^[\x00-\x7F]*$/.test(s)) {
+                        // Random bytes rarely all land on printable ASCII, and
+                        // what does is mostly punctuation
+                        var words = (s.match(R.word) || []).length;
+                        return words > 0 && (words + (s.match(/ /g) || []).length) / chars >= 0.6;
+                    }
+                    // Short tokens decode into stray characters by chance: only
+                    // kana or kanji (ぺこ, 草草) is trusted from them
+                    if (tokenLength < 12) return R.cjk.test(s);
+                    return (s.match(R.wide) || []).length / Array.from(s.replace(/️/g, "")).length >= 0.5;
+                },
+                decodeToken: function (tok) {
+                    var B = $SS.integrations.b64,
+                        m = /^([A-Za-z0-9+/_-]+)(={0,2})$/.exec(tok);
+                    if (!m) return null;
+                    var body = m[1];
+                    // One alphabet: standard (+/) or URL-safe (-_), not both
+                    if (/[+/]/.test(body) && /[-_]/.test(body)) return null;
+                    if (body.length % 4 === 1 || (m[2] && (body.length + m[2].length) % 4)) return null;
+                    var std = body.replace(/-/g, "+").replace(/_/g, "/");
+                    std += "===".slice(0, (4 - std.length % 4) % 4);
+                    var out;
+                    try {
+                        var bin = atob(std), bytes = new Uint8Array(bin.length);
+                        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                        out = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+                    } catch (e) { return null; }
+                    if (out === tok || !B.plausible(out, tok.length)) return null;
+                    // Base64 of text mixes cases; a token in one case is
+                    // keysmash, a hash, a digit run or a stretched word unless
+                    // it decodes to plain words or pure CJK
+                    if (!(/[A-Z]/.test(body) && /[a-z]/.test(body))) {
+                        var R = B.re(), letters = out.replace(/[\W_]/g, "");
+                        var plain = R.latin.test(out) && !R.same.test(letters),
+                            // A repeated syllable is a digit run ("666…" reads as
+                            // 뮺뮺뮺), but repeated kana or kanji is a post (草草草)
+                            cjk = R.cjkText.test(out) && (R.cjk.test(out) || !R.same.test(out));
+                        if (!plain && !cjk) return null;
+                    }
+                    return out;
+                },
+                // Unwraps layers: Base64 inside a decoded text is decoded
+                // too. { text, layers } or null
+                decodeDeep: function (tok, depth) {
+                    var B = $SS.integrations.b64, dec = B.decodeToken(tok);
+                    if (dec == null) return null;
+                    var layers = 1;
+                    if (depth < B.MAX_LAYERS) {
+                        var parts = B.split(dec, depth + 1);
+                        if (parts) dec = parts.map(function (p) {
+                            if (typeof p === "string") return p;
+                            layers = Math.max(layers, 1 + p.layers);
+                            return p.text;
+                        }).join("");
+                    }
+                    return { text: dec, layers: layers };
+                },
+                // Text cut into plain strings and decoded runs
+                // ({ orig, text, layers }), or null when nothing decodes
+                split: function (text, depth) {
+                    var B = $SS.integrations.b64, out = [], last = 0, found = false, m,
+                        re = new RegExp(B.TOKEN, "g"), sp = /\s/, wEnd = -1, skip = false;
+                    while ((m = re.exec(text))) {
+                        var tok = m[0], at = m.index;
+                        if (at >= wEnd) {
+                            // A new whitespace-delimited word, scanned once: a
+                            // URL, a domain path (youtu.be/dQw4w9WgXcQ) or an
+                            // address keeps its IDs
+                            var s = at, e = at + tok.length;
+                            while (s > 0 && !sp.test(text[s - 1])) s--;
+                            while (e < text.length && !sp.test(text[e])) e++;
+                            wEnd = e;
+                            skip = /:\/\/|^www\.|\.[a-z]{2,}\/|@/i.test(text.slice(s, e));
+                        }
+                        if (skip) continue;
+                        var dec = B.decodeDeep(tok, depth || 1);
+                        if (!dec) continue;
+                        if (at > last) out.push(text.slice(last, at));
+                        out.push({ orig: tok, text: dec.text, layers: dec.layers });
+                        last = at + tok.length;
+                        found = true;
+                    }
+                    if (!found) return null;
+                    if (last < text.length) out.push(text.slice(last));
+                    return out;
+                },
+                // Decoded text with its http(s) links made clickable. A link
+                // ends at whitespace, quotes or CJK/full-width punctuation,
+                // and keeps a closing parenthesis only when it opened one
+                render: function (text) {
+                    var frag = document.createDocumentFragment(), last = 0, m,
+                        re = /https?:\/\/[^\s<>"'`　-〿！-／：-＠［-｀｛-･]+/g;
+                    while ((m = re.exec(text))) {
+                        var url = m[0], ok = false;
+                        for (;;) {
+                            var t = url.replace(/[.,!?;:\]]+$/, "");
+                            if (t.slice(-1) === ")" && t.split(")").length > t.split("(").length) { url = t.slice(0, -1); continue; }
+                            url = t;
+                            break;
+                        }
+                        try { ok = /^https?:$/.test(new URL(url).protocol); } catch (e) {}
+                        if (!ok) continue;
+                        if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+                        var a = document.createElement("a");
+                        a.href = url;
+                        a.target = "_blank";
+                        a.rel = "noopener noreferrer nofollow";
+                        a.className = "st-b64-link";
+                        a.textContent = url;
+                        frag.appendChild(a);
+                        last = m.index + url.length;
+                        re.lastIndex = last;
+                    }
+                    if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+                    return frag;
+                },
+                // Shows one side of a run: the decoded text (with its links)
+                // or the original
+                fill: function (span, original) {
+                    var B = $SS.integrations.b64, inner = document.createElement("span"),
+                        layers = span.getAttribute("data-layers");
+                    span.classList.toggle("st-b64-original", original);
+                    inner.className = original ? "st-b64-orig" : "st-b64-dec";
+                    if (original) inner.textContent = span.getAttribute("data-orig");
+                    else inner.appendChild(B.render(span.getAttribute("data-text")));
+                    while (span.firstChild) span.removeChild(span.firstChild);
+                    span.appendChild(inner);
+                    span.title = original ? "Base64. Click to decode" :
+                        B.TITLE + (layers ? " (" + layers + " layers)" : "");
+                },
+                run: function (part) {
+                    var span = document.createElement("span");
+                    span.className = "st-b64";
+                    span.setAttribute("role", "button");
+                    span.tabIndex = 0;
+                    span.setAttribute("data-orig", part.orig);
+                    span.setAttribute("data-text", part.text);
+                    if (part.layers > 1) span.setAttribute("data-layers", part.layers);
+                    $SS.integrations.b64.fill(span, false);
+                    return span;
+                },
+                toggle: function (span) {
+                    $SS.integrations.b64.fill(span, !span.classList.contains("st-b64-original"));
+                },
+                // Inside a post body, never in links or a run we made
+                SKIP: "a, script, style, .st-b64",
+                decodeBody: function (body) {
+                    var B = $SS.integrations.b64;
+                    body.setAttribute("data-st-b64", "");
+                    var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null), node, nodes = [];
+                    while ((node = walker.nextNode()))
+                        if (node.nodeValue.length >= 8 && !node.parentNode.closest(B.SKIP))
+                            nodes.push(node);
+                    nodes.forEach(function (n) {
+                        var parts = B.split(n.nodeValue, 1);
+                        if (!parts) return;
+                        var frag = document.createDocumentFragment();
+                        parts.forEach(function (p) {
+                            frag.appendChild(typeof p === "string" ? document.createTextNode(p) : B.run(p));
+                        });
+                        n.parentNode.replaceChild(frag, n);
+                    });
+                },
+                sweep: function (root) {
+                    var B = $SS.integrations.b64;
+                    if (!root || !root.querySelectorAll) return;
+                    var bodies = root.matches && root.matches(".post .body") ? [root] :
+                        root.querySelectorAll(".post .body:not([data-st-b64])");
+                    Array.prototype.forEach.call(bodies, function (b) {
+                        if (!b.hasAttribute("data-st-b64")) B.decodeBody(b);
+                    });
+                },
+                start: function () {
+                    var B = $SS.integrations.b64;
+                    if (!B._bound) {
+                        B._bound = true;
+                        // Delegated, so hover previews and inline clones work
+                        // too. A click that selects (a drag, a double or triple
+                        // click, shift-extend) or carries a modifier is left to
+                        // the browser: a real click waits out a double-click
+                        document.addEventListener("click", function (e) {
+                            var span = e.target.closest && e.target.closest(".st-b64");
+                            if (!span || e.target.closest("a")) return;
+                            if (e.shiftKey || e.altKey || e.metaKey || e.ctrlKey) return;
+                            var selected = function () {
+                                var sel = window.getSelection && window.getSelection();
+                                return !!(sel && String(sel).length);
+                            };
+                            if (selected()) return;
+                            clearTimeout(B._pending);
+                            if (e.detail >= 2) { B._pending = 0; return; }
+                            if (e.detail === 1) {
+                                B._pending = setTimeout(function () {
+                                    B._pending = 0;
+                                    if (!selected()) B.toggle(span);
+                                }, 300);
+                                return;
+                            }
+                            // Keyboard or assistive activation: at once
+                            B.toggle(span);
+                        });
+                        document.addEventListener("keydown", function (e) {
+                            if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("st-b64")) {
+                                e.preventDefault();
+                                B.toggle(e.target);
+                            }
+                        });
+                    }
+                    B.on = true;
+                    B.sweep(document);
+                },
+                // Every run back to its original text, ready to decode again
+                stop: function () {
+                    var B = $SS.integrations.b64;
+                    if (!B.on) return;
+                    B.on = false;
+                    var parents = [];
+                    document.querySelectorAll(".st-b64").forEach(function (span) {
+                        var parent = span.parentNode;
+                        parent.replaceChild(document.createTextNode(span.getAttribute("data-orig") || ""), span);
+                        if (parents.indexOf(parent) === -1) parents.push(parent);
+                    });
+                    parents.forEach(function (p) { p.normalize(); });
+                    document.querySelectorAll("[data-st-b64]").forEach(function (b) { b.removeAttribute("data-st-b64"); });
+                }
             },
 
             /* X/BSKY/pixiv sauce links on file info (Holotower X/BSKY Sauce).
@@ -4071,6 +4357,7 @@
                                 "QR Button Image": "added",
                                 "Auto Scroll": "added",
                                 "Sauce Links": "added",
+                                "Decode Base64": "added",
                                 "Catalog Highlights": "added",
                                 "Emote Previews": "added",
                                 "Click to Paste Emote": "added",
