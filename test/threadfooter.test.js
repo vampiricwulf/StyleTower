@@ -102,8 +102,20 @@ test("thread footer: the pills are themed and the catalog link is not bracketed 
     const fs = require("fs"), path = require("path"), root = require("./harness").ROOT;
     const css = fs.readFileSync(path.join(root, "src", "css", "General.css"), "utf8");
     assert.doesNotMatch(css, /#thread-catalog::(before|after)/, "the site brackets it now; ours made [[Catalog]]");
-    const pill = css.slice(css.indexOf("#thread-interactions .st-pill {")).split("}")[0];
+    const pill = css.slice(css.indexOf("#thread-interactions .st-pill,")).split("}")[0];
     assert.match(pill, /border-radius:\s*12px/);
     assert.match(pill, /background:\s*var\(--sc-mainColor\)/);
-    assert.match(pill, /border:\s*1px solid var\(--sc-brderColor\)/);
+    assert.match(pill, /border:\s*1px solid color-mix\(in srgb, var\(--sc-linkColor\) 30%, transparent\)/, "an outline that differs from the reply color");
+    assert.match(css, /#thread-interactions #thread_stats \{\s*line-height:\s*24px;/, "stats centered on the pill row");
+});
+
+test("top banner: [Return] [Go to bottom] become the same pills", async () => {
+    const w = await load({ storage: { "Auto Scroll": false } });
+    await sleep(30);
+    const links = [...w.document.querySelectorAll("div.banner > a")];
+    assert.deepEqual(links.map(text), ["Return", "Go to bottom"]);
+    links.forEach(a => assert.ok(a.classList.contains("st-pill")));
+    const fs = require("fs"), path = require("path"), root = require("./harness").ROOT;
+    const css = fs.readFileSync(path.join(root, "src", "css", "General.css"), "utf8");
+    assert.match(css, /#thread-interactions \.st-pill,\s*div\.banner > a\.st-pill \{/, "shares the footer pill's look");
 });

@@ -292,12 +292,21 @@ function addTSLastRead(w, box) {
     return a;
 }
 
-test("TS's last-read button: without a stored position its shifted row is left alone", async () => {
+test("TS's last-read button: with our icons the default row stays 20px off TS's scrollbar markers", async () => {
     const w = await load();
     const box = w.document.getElementById("scroll-buttons");
     addTSLastRead(w, box);
     await sleep(30);
-    assert.equal(box.style.right, "4px", "TS's placement kept");
+    assert.equal(box.style.right, "20px", "our 32px icon grows the row left; TS's 16px shift would put it on the markers");
+    assert.ok(!box.classList.contains("st-nav-custom"));
+});
+
+test("TS's last-read button: without our icons TS's shifted row is left alone", async () => {
+    const w = await load({ storage: { "Use StyleTower Icons": false } });
+    const box = w.document.getElementById("scroll-buttons");
+    addTSLastRead(w, box);
+    await sleep(30);
+    assert.equal(box.style.right, "4px", "TS's placement kept for its own 16px image");
     assert.ok(!box.classList.contains("st-nav-custom"));
 });
 
@@ -311,7 +320,7 @@ test("TS's last-read button: a stored position is put back over TS's shift", asy
     assert.equal(box.style.right, "40px", "stored placement restored");
 });
 
-test("TS's last-read button: the editor starts from, and Use Site Default returns to, TS's placement", async () => {
+test("TS's last-read button: the editor starts from, and Use Site Default returns to, the default placement", async () => {
     const w = await load();
     const { $SS } = w.__ST;
     const d = w.document;
@@ -320,17 +329,17 @@ test("TS's last-read button: the editor starts from, and Use Site Default return
     $SS.options.show();
     d.querySelector("#main-section a[name=navPosition]").click();
     const ed = d.getElementById("st-nav-editor");
-    // TS's 4px plus half of three themed 32px buttons
-    assert.equal(ed.querySelector("input[name=nX]").value, "52");
-    // The preview centers the row on the same point TS's corner placement gives
-    assert.equal(box.style.right, "52px", "opening the editor does not move the row");
+    // 20px plus half of three themed 32px buttons
+    assert.equal(ed.querySelector("input[name=nX]").value, "68");
+    // The preview centers the row on the same point the corner placement gives
+    assert.equal(box.style.right, "68px", "opening the editor does not move the row");
     assert.equal(box.style.transform, "translate(50%, 50%)");
     const x = ed.querySelector("input[name=nX]");
     x.value = "100";
     x.dispatchEvent(new w.Event("input", { bubbles: true }));
     assert.equal(box.style.right, "100px");
     ed.querySelector("a[name=nDefault]").click();
-    assert.equal(box.style.right, "4px", "back to TS's placement, not the site's 20px");
+    assert.equal(box.style.right, "20px", "back to the default, clear of TS's markers");
     assert.ok(!box.classList.contains("st-nav-custom"));
 });
 

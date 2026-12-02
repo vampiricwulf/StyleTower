@@ -254,6 +254,7 @@
         "Catalog Links": [false, "Converts board navigation links to catalog links."],
         "Highlight Posts Quoting You": [true, "Styles the highlight of posts quoting you (posts are marked by the site/Holotower TS)."],
         "Highlight Own Posts": [true, "Styles the highlight of your own posts (posts are marked by the site/Holotower TS)."],
+        "Clear Scroll Markers": [true, "Move Holotower TS's scrollbar markers in from the window edge when the browser's scrollbar floats over the page (overlay scrollbars, as on Windows 11), where it covers them as the mouse approaches. No effect with a classic scrollbar."],
         ":: Posting": ["header", ""],
         "Show Original Form": [true, "Show the posting form at the top of the page. Uncheck to hide it and post through the quick reply instead."],
         "Pin Quick Reply": [false, "Open the quick reply automatically when entering a thread."],
@@ -1279,12 +1280,39 @@
            around a fixed point instead of off one corner */
         navButtonDefaults: { scale: 100, x: 20, y: 35, gap: 0, reverse: false },
         navButtonSize: 32,
+        /* Overlay scrollbars (Windows 11, macOS) float over the page and take
+           no width: a box forced to scroll keeps all of its width for content.
+           Measured once; a box that is not laid out (no layout engine) counts
+           as a classic scrollbar */
+        overlayScrollbars: function () {
+            if ($SS._overlayScrollbars !== undefined) return $SS._overlayScrollbars;
+            var probe = document.createElement("div");
+            probe.style.cssText = "position:absolute;top:-200px;left:-200px;width:100px;height:100px;overflow:scroll;visibility:hidden";
+            (document.body || document.documentElement).appendChild(probe);
+            var w = probe.offsetWidth, inner = probe.clientWidth;
+            probe.remove();
+            return ($SS._overlayScrollbars = w > 0 && w === inner);
+        },
+        /* With Clear Scroll Markers the markers sit 16px in from the edge and
+           their 20px hover area reaches 36px; the default row stays left of it */
+        navClearMarkersX: 36,
+        // TS is on the page (its rail or its last-read button) and its
+        // markers were moved in by Clear Scroll Markers
+        navNearMarkers: function (box) {
+            return document.documentElement.classList.contains("st-clear-markers") &&
+                !!(document.getElementById("you-scroll-rail") || (box && box.querySelector("#nav-to-new")));
+        },
         /* Holotower TS 2.9 adds a 16px "scroll to last read post" button
            (#nav-to-new) after ↓ and moves the row 16px right so the arrows
-           stay where they were; the site's own placement then sits at 4px */
+           stay where they were, 4px from the window's edge. With our icons
+           the button is 32px and the row grows left from its right edge
+           anyway, so TS's shift only pushed it onto TS's scrollbar markers:
+           the default row then keeps the site's 20px */
         navSiteX: function (box) {
             var d = $SS.navButtonDefaults;
-            return box && box.querySelector("#nav-to-new") ? d.x - 16 : d.x;
+            if ($SS.navNearMarkers(box)) return $SS.navClearMarkersX;
+            if (!box || !box.querySelector("#nav-to-new")) return d.x;
+            return document.documentElement.classList.contains("use-sc-icons") ? d.x : d.x - 16;
         },
         /* Unscaled width of the row: the arrows are 32px, TS's last-read
            button is its 16px image or, with themed icons, the arrows' 32px */
@@ -1337,8 +1365,15 @@
             if (s === undefined) s = $SS.navButtonSettings();
             var d = $SS.navButtonDefaults;
             if (!s) {
-                // Never placed by us: leave the site's (and TS's) values be
-                if (!box.classList.contains("st-nav-custom")) return;
+                // Never placed by us: the site's (and TS's) values, but off
+                // TS's scrollbar markers when our wider icon is in the row
+                if (!box.classList.contains("st-nav-custom")) {
+                    if (box.querySelector("#nav-to-new") || $SS.navNearMarkers(box)) {
+                        var x = $SS.navSiteX(box) + "px";
+                        if (box.style.right !== x) box.style.right = x;
+                    }
+                    return;
+                }
                 // Back to what navbuttons.js (and TS) set inline
                 box.classList.remove("st-nav-custom");
                 box.style.right = $SS.navSiteX(box) + "px";
@@ -1389,6 +1424,8 @@
                     if (c.nodeType === 3 && !c.nodeValue.trim()) box.removeChild(c);
                 });
             };
+            // The top banner's [Return] [Go to bottom] match the footer's
+            Array.prototype.forEach.call(document.querySelectorAll("div.banner > a"), pillLink);
             var links = document.getElementById("thread-links");
             if (links) {
                 Array.prototype.forEach.call(links.children, function (a) { if (a.tagName === "A") pillLink(a); });
@@ -1448,11 +1485,12 @@
             var ready = function (box) {
                 $SS.applyNavButtons();
                 // TS adds its last-read button later and shifts the row's
-                // inline right offset; put a stored placement back over it
+                // inline right offset; put a stored placement (or the
+                // default's 20px with our icons) back over it
                 if (box._stNavObserved || typeof MutationObserver === "undefined") return;
                 box._stNavObserved = true;
                 new MutationObserver(function () {
-                    if (!box.classList.contains("st-nav-editing") && $SS.navButtonSettings())
+                    if (!box.classList.contains("st-nav-editing"))
                         $SS.applyNavButtons();
                 }).observe(box, { childList: true });
             };
@@ -3816,6 +3854,7 @@
                                 "Mascots Overlap Posts": "added",
                                 "Reduce Mascot Opacity": "added",
                                 "Mascot Max Width": "added",
+                                "Clear Scroll Markers": "added",
                                 "Use StyleTower Icons": "changed",
                                 "Style Holotower TS Notifications": "changed",
                                 "Margin Between Replies": "changed",
@@ -6464,6 +6503,9 @@
                 cl.toggle("catalog-background", $SS.conf["Show Background"] === true);
                 cl.toggle("catalog-thumbsize", $SS.conf["Unified Thumbnail Size"] === true);
                 cl.toggle("use-sc-icons", $SS.conf["Use StyleTower Icons"] === true);
+                cl.toggle("st-clear-markers", $SS.conf["Clear Scroll Markers"] === true && $SS.overlayScrollbars());
+                // The default nav row's offset depends on the icons' width and the markers
+                if ($SS.location.reply && $SS.applyNavButtons) $SS.applyNavButtons();
                 cl.toggle("highlight-you", $SS.conf["Highlight Posts Quoting You"] === true);
                 cl.toggle("highlight-own", $SS.conf["Highlight Own Posts"] === true);
                 cl.toggle("mascot-overlap", $SS.conf["Mascots Overlap Posts"] === true);

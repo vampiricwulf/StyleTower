@@ -1,3 +1,12 @@
+### v1.0.35
+*2026-12-02*
+
+- **Clear Scroll Markers** (new option, on by default): with overlay scrollbars (Windows 11 and macOS, where the scrollbar floats over the page and widens under the mouse), Holotower TS's scrollbar markers sat half off the window's edge, right where the scrollbar opens, so they could not be clicked. They now sit 16px in from the edge. StyleTower checks for overlay scrollbars, so with a classic scrollbar nothing changes
+- **The default navigation buttons stay off the markers**: with StyleTower's icons, TS's last-read button is 32px wide and the row grows left, so TS's 16px shift toward the edge only pushed it onto the markers. The default row keeps the site's 20px, or 36px when Clear Scroll Markers has moved the markers in; a saved position is unaffected
+- **Top banner links are pills too**: Return and Go to bottom above the thread match the footer's pills
+- **Footer pills**: a faint link-colored outline that shows even when the theme's border color matches the reply color, and TS's thread stats are centered on the pill row
+- Tests: Clear Scroll Markers on and off, overlay against classic scrollbars, the default row with and without TS; the banner pills, the outline and the stats (235 tests)
+
 ### v1.0.34
 *2026-12-02*
 

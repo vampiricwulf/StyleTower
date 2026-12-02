@@ -348,6 +348,13 @@ header div.subtitle a::before {
 header div.subtitle a::after {
   content: ']';
 }
+/* Clear Scroll Markers: with overlay scrollbars, Holotower TS's markers
+   (half off the window's edge, with a 20px hover area growing left) sit
+   where the scrollbar widens under the mouse. Move them in past it; they
+   are position: fixed each, so the marker itself moves, not the rail */
+:root.st-clear-markers #you-scroll-rail .you-marker {
+  right: 16px;
+}
 /* Thread footer pills (pillThreadFooter): the links, Update and each
    checkbox with its label, in rows that wrap with an even gap */
 #thread-links,
@@ -359,7 +366,8 @@ header div.subtitle a::after {
   gap: 6px;
   margin: 0 6px 6px 0;
 }
-#thread-interactions .st-pill {
+#thread-interactions .st-pill,
+div.banner > a.st-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -367,7 +375,9 @@ header div.subtitle a::after {
   height: 24px;
   padding: 0 11px !important;
   margin: 0;
-  border: 1px solid var(--sc-brderColor);
+  /* Many themes use the reply color for borders, which left the pill
+     with no outline; a faint link-colored edge reads on any theme */
+  border: 1px solid color-mix(in srgb, var(--sc-linkColor) 30%, transparent);
   border-radius: 12px;
   background: var(--sc-mainColor);
   color: var(--sc-linkColor) !important;
@@ -376,7 +386,14 @@ header div.subtitle a::after {
   text-decoration: none !important;
   cursor: pointer;
 }
-#thread-interactions .st-pill:hover {
+/* The banner keeps its text flow (its "Posting mode" text is hidden at
+   font-size 0), so its pills space themselves */
+div.banner > a.st-pill {
+  margin: 0 6px 0 0;
+  vertical-align: middle;
+}
+#thread-interactions .st-pill:hover,
+div.banner > a.st-pill:hover {
   border-color: var(--sc-linkHColor);
   color: var(--sc-linkHColor) !important;
 }
@@ -385,6 +402,10 @@ header div.subtitle a::after {
 }
 #thread-interactions .st-pill-check input {
   margin: 0;
+}
+/* TS's stats share the pills' row: center them on its 24px height */
+#thread-interactions #thread_stats {
+  line-height: 24px;
 }
 #update_secs {
   min-width: 2ch;
