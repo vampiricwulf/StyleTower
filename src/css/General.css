@@ -467,7 +467,7 @@ header div.subtitle a::before {
 header div.subtitle a::after {
   content: ']';
 }
-/* Clear Scroll Markers: with overlay scrollbars, Holotower TS's markers
+/* Scroll Markers, Clear of Scrollbar: with overlay scrollbars, Holotower TS's markers
    (half off the window's edge, with a 20px hover area growing left) sit
    where the scrollbar widens under the mouse. Move them in past it; they
    are position: fixed each, so the marker itself moves, not the rail */
@@ -483,7 +483,7 @@ header div.subtitle a::after {
 :root.st-clear-markers #you-scroll-rail .you-marker {
   right: 16px;
 }
-/* Scroll Markers on Sidebar: along the sidebar's inner edge (it is 306px
+/* Scroll Markers, On Sidebar: along the sidebar's inner edge (it is 306px
    wide), growing into the sidebar when magnified */
 :root.st-sidebar-markers.right-sidebar #you-scroll-rail .you-marker {
   right: auto;

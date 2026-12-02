@@ -1,6 +1,6 @@
 // ==UserScript==
 // @name         StyleTower
-// @version      1.0.36
+// @version      1.0.37
 // @namespace    StyleTower
 // @description  Customizable themes for holotower.org.
 // @license      GPL-3.0; https://github.com/vampiricwulf/StyleTower/blob/main/LICENSE
@@ -277,9 +277,19 @@
         "Catalog Links": [false, "Converts board navigation links to catalog links."],
         "Highlight Posts Quoting You": [true, "Styles the highlight of posts quoting you (posts are marked by the site/Holotower TS)."],
         "Highlight Own Posts": [true, "Styles the highlight of your own posts (posts are marked by the site/Holotower TS)."],
-        "Scroll Markers on Sidebar": [false, "With a Right or Left sidebar (not Minimal), draw Holotower TS's scrollbar markers along the sidebar's inner edge instead of at the window's edge, away from the scrollbar (Clear Scroll Markers then has nothing to do)."],
+        "Scroll Markers": [
+            2, "Where Holotower TS's scrollbar markers sit. Window Edge: TS's own spot, half off the window's edge. Clear of Scrollbar: 16px in from the edge when the browser's scrollbar floats over the page (overlay scrollbars, as on Windows 11) and would cover them as the mouse approaches; with a classic scrollbar they stay at the edge. On Sidebar: along the inner edge of a Right or Left sidebar (not Minimal), away from the scrollbar; without one, as Clear of Scrollbar.", [{
+                name: "Window Edge",
+                value: 1
+            }, {
+                name: "Clear of Scrollbar",
+                value: 2
+            }, {
+                name: "On Sidebar",
+                value: 3
+            }]
+        ],
         "Magnify Scroll Markers": [true, "Holotower TS's scrollbar markers grow as the mouse approaches them, the nearest the most, so they are easier to see and click."],
-        "Clear Scroll Markers": [true, "Move Holotower TS's scrollbar markers in from the window edge when the browser's scrollbar floats over the page (overlay scrollbars, as on Windows 11), where it covers them as the mouse approaches. No effect with a classic scrollbar."],
         ":: Posting": ["header", ""],
         "Show Original Form": [true, "Show the posting form at the top of the page. Uncheck to hide it and post through the quick reply instead."],
         "Pin Quick Reply": [false, "Open the quick reply automatically when entering a thread."],
@@ -306,7 +316,7 @@
     },
         NAME = "StyleTower",
         NAMESPACE = "StyleTower.",
-        VERSION = "1.0.36",
+        VERSION = "1.0.37",
         CHANGELOG = "https://github.com/vampiricwulf/StyleTower/releases/latest",
         themeInputs = [{
             dName: "Reply Background",
@@ -1320,11 +1330,11 @@
             probe.remove();
             return ($SS._overlayScrollbars = w > 0 && w === inner);
         },
-        /* With Clear Scroll Markers the markers sit 16px in from the edge and
+        /* With Scroll Markers on Clear of Scrollbar the markers sit 16px in from the edge and
            their 20px hover area reaches 36px; the default row stays left of it */
         navClearMarkersX: 36,
         // TS is on the page (its rail or its last-read button) and its
-        // markers were moved in by Clear Scroll Markers
+        // markers were moved in (Scroll Markers: Clear of Scrollbar)
         navNearMarkers: function (box) {
             return document.documentElement.classList.contains("st-clear-markers") &&
                 !!(document.getElementById("you-scroll-rail") || (box && box.querySelector("#nav-to-new")));
@@ -3768,6 +3778,22 @@
                     this.remove("Relative Post Dates");
                 } catch (e) {}
 
+                // "Clear Scroll Markers" and "Scroll Markers on Sidebar" (two
+                // checkboxes, v1.0.35-36) became the Scroll Markers dropdown
+                try {
+                    var oldSide = this.get("Scroll Markers on Sidebar"), oldClear = this.get("Clear Scroll Markers");
+                    if (oldSide !== undefined || oldClear !== undefined) {
+                        var markerPos = oldSide === true ? 3 : (oldClear === false ? 1 : 2);
+                        if (($SS.hasGM ? GM_getValue(NAMESPACE + "Scroll Markers") :
+                                localStorage.getItem(NAMESPACE + "Scroll Markers")) == undefined) {
+                            this.set("Scroll Markers", markerPos);
+                            if (!(overrides && "Scroll Markers" in overrides)) $SS.conf["Scroll Markers"] = $SS.exportOptions["Scroll Markers"] = markerPos;
+                        }
+                        this.remove("Scroll Markers on Sidebar");
+                        this.remove("Clear Scroll Markers");
+                    }
+                } catch (e) {}
+
                 // "Auto-Convert Images" duplicated Holotower TS's upload
                 // converter (images past the size or dimension limit to JPEG);
                 // TS is the one that runs on every upload, so drop the key
@@ -4050,8 +4076,7 @@
                                 "Mascots Overlap Posts": "added",
                                 "Reduce Mascot Opacity": "added",
                                 "Mascot Max Width": "added",
-                                "Clear Scroll Markers": "added",
-                                "Scroll Markers on Sidebar": "added",
+                                "Scroll Markers": "added",
                                 "Magnify Scroll Markers": "added",
                                 "Use StyleTower Icons": "changed",
                                 "Style Holotower TS Notifications": "changed",
@@ -4679,6 +4704,14 @@
                         imported["Enable Mascots"] = true;
                 }
                 delete imported["Grayscale Mascots"];
+
+                // v1.0.35-36 exports: two checkboxes became the Scroll Markers dropdown
+                if (imported["Scroll Markers"] === undefined &&
+                    (imported["Scroll Markers on Sidebar"] !== undefined || imported["Clear Scroll Markers"] !== undefined))
+                    imported["Scroll Markers"] = imported["Scroll Markers on Sidebar"] === true ? 3 :
+                        (imported["Clear Scroll Markers"] === false ? 1 : 2);
+                delete imported["Scroll Markers on Sidebar"];
+                delete imported["Clear Scroll Markers"];
 
                 // Custom themes: each goes through the theme-file sanitizer so
                 // foreign flags and editor bookkeeping stay out of storage. The
@@ -6702,10 +6735,10 @@
                 cl.toggle("catalog-thumbsize", $SS.conf["Unified Thumbnail Size"] === true);
                 cl.toggle("use-sc-icons", $SS.conf["Use StyleTower Icons"] === true);
                 // On the sidebar the markers are away from the scrollbar
-                var sidebarMarkers = $SS.conf["Scroll Markers on Sidebar"] === true && !isHome &&
+                var sidebarMarkers = $SS.conf["Scroll Markers"] === 3 && !isHome &&
                     ($SS.conf["Sidebar Position"] === 1 || $SS.conf["Sidebar Position"] === 2) && $SS.conf["Minimal Sidebar"] !== true;
                 cl.toggle("st-sidebar-markers", sidebarMarkers);
-                cl.toggle("st-clear-markers", !sidebarMarkers && $SS.conf["Clear Scroll Markers"] === true && $SS.overlayScrollbars());
+                cl.toggle("st-clear-markers", !sidebarMarkers && $SS.conf["Scroll Markers"] !== 1 && $SS.overlayScrollbars());
                 // Where the markers sit changed: measure it again
                 $SS._markerX = null;
                 // The default nav row's offset depends on the icons' width and the markers

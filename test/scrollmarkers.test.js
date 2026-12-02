@@ -27,28 +27,51 @@ function addTS(w) {
     return box;
 }
 
-test("Clear Scroll Markers: an added option, on by default", async () => {
+test("Scroll Markers: one added dropdown, Clear of Scrollbar by default", async () => {
     const w = await load();
     const { $SS } = w.__ST;
-    assert.equal($SS.conf["Clear Scroll Markers"], true);
+    assert.equal($SS.conf["Scroll Markers"], 2);
     $SS.options.show();
-    const input = w.document.querySelector("#oneechan-options input[name='Clear Scroll Markers']");
-    assert.ok(input, "listed in the options");
-    assert.equal(input.closest(".option").getAttribute("data-tower-status"), "added");
+    const d = w.document;
+    const sel = d.querySelector("#oneechan-options select[name='Scroll Markers']");
+    assert.ok(sel, "listed in the options");
+    assert.deepEqual([...sel.options].map(o => o.textContent.trim()), ["Window Edge", "Clear of Scrollbar", "On Sidebar"]);
+    assert.equal(sel.closest(".option").getAttribute("data-tower-status"), "added");
+    assert.ok(!d.querySelector("#oneechan-options [name='Clear Scroll Markers'], #oneechan-options [name='Scroll Markers on Sidebar']"), "the two checkboxes are gone");
 });
 
-test("Clear Scroll Markers: engages only with overlay scrollbars", async () => {
+for (const [old, want] of [
+    [{ "Clear Scroll Markers": false }, 1],
+    [{ "Clear Scroll Markers": true }, 2],
+    [{ "Scroll Markers on Sidebar": false, "Clear Scroll Markers": true }, 2],
+    [{ "Scroll Markers on Sidebar": true, "Clear Scroll Markers": false }, 3],
+    [{ "Scroll Markers on Sidebar": true }, 3]
+]) test("Scroll Markers: the old checkboxes " + JSON.stringify(old) + " become " + want + " once", async () => {
+    const w = await load({ storage: old });
+    const { $SS } = w.__ST;
+    assert.equal($SS.conf["Scroll Markers"], want);
+    assert.equal($SS.Config.get("Scroll Markers"), want, "saved");
+    assert.equal($SS.Config.get("Clear Scroll Markers"), undefined, "old keys removed");
+    assert.equal($SS.Config.get("Scroll Markers on Sidebar"), undefined);
+});
+
+test("Scroll Markers: a saved dropdown value is not overwritten by stale checkboxes", async () => {
+    const w = await load({ storage: { "Scroll Markers": 1, "Scroll Markers on Sidebar": true } });
+    assert.equal(w.__ST.$SS.conf["Scroll Markers"], 1);
+});
+
+test("Scroll Markers, Clear of Scrollbar: engages only with overlay scrollbars", async () => {
     const w = await load();
     assert.ok(!withScrollbars(w, false).contains("st-clear-markers"), "a classic scrollbar takes its own width; markers stay");
     assert.ok(withScrollbars(w, true).contains("st-clear-markers"));
 });
 
-test("Clear Scroll Markers: turning it off leaves TS's markers at the edge", async () => {
-    const w = await load({ storage: { "Clear Scroll Markers": false } });
+test("Scroll Markers: Window Edge leaves TS's markers at the edge", async () => {
+    const w = await load({ storage: { "Scroll Markers": 1 } });
     assert.ok(!withScrollbars(w, true).contains("st-clear-markers"));
 });
 
-test("Clear Scroll Markers: the scrollbar probe measures a box forced to scroll", async () => {
+test("Scroll Markers, Clear of Scrollbar: the scrollbar probe measures a box forced to scroll", async () => {
     const w = await load();
     const { $SS } = w.__ST;
     delete $SS._overlayScrollbars;
@@ -56,7 +79,7 @@ test("Clear Scroll Markers: the scrollbar probe measures a box forced to scroll"
     assert.equal(w.document.querySelectorAll("div[style*='overflow:scroll'], div[style*='overflow: scroll']").length, 0, "the probe is removed");
 });
 
-test("Clear Scroll Markers: markers move in past the scrollbar and the default row clears them", async () => {
+test("Scroll Markers, Clear of Scrollbar: markers move in past the scrollbar and the default row clears them", async () => {
     const w = await load();
     const box = addTS(w);
     withScrollbars(w, true);
@@ -68,14 +91,14 @@ test("Clear Scroll Markers: markers move in past the scrollbar and the default r
     assert.match(css, /:root\.st-clear-markers #you-scroll-rail \.you-marker \{\s*right:\s*16px;/);
 });
 
-test("Clear Scroll Markers: without TS on the page the site's row is left alone", async () => {
+test("Scroll Markers, Clear of Scrollbar: without TS on the page the site's row is left alone", async () => {
     const w = await load();
     withScrollbars(w, true);
     w.__ST.$SS.applyNavButtons();
     assert.equal(w.document.getElementById("scroll-buttons").style.right, "20px");
 });
 
-test("Clear Scroll Markers: a stored position still wins", async () => {
+test("Scroll Markers, Clear of Scrollbar: a stored position still wins", async () => {
     const w = await load({ storage: { "Nav Buttons": JSON.stringify({ scale: 100, x: 154, y: 731, gap: 50, reverse: false, anchor: "center" }) } });
     const box = addTS(w);
     withScrollbars(w, true);
@@ -95,19 +118,9 @@ test("scroll markers: mapped between the fixed header and the window's bottom", 
     assert.match(rule, /height:\s*calc\(var\(--height\) \* \(100vh - var\(--header-height, 0px\) - 12px\) \/ 100\)/);
 });
 
-test("Scroll Markers on Sidebar: added option, off by default", async () => {
-    const w = await load();
-    const { $SS } = w.__ST;
-    assert.equal($SS.conf["Scroll Markers on Sidebar"], false);
-    $SS.options.show();
-    const input = w.document.querySelector("#oneechan-options input[name='Scroll Markers on Sidebar']");
-    assert.ok(input);
-    assert.equal(input.closest(".option").getAttribute("data-tower-status"), "added");
-});
-
-test("Scroll Markers on Sidebar: only with a right or left full sidebar, and it replaces Clear Scroll Markers", async () => {
+test("Scroll Markers, On Sidebar: only with a right or left full sidebar, and it replaces Clear Scroll Markers", async () => {
     for (const [pos, mini, want] of [[1, false, true], [2, false, true], [3, false, false], [1, true, false]]) {
-        const w = await load({ storage: { "Scroll Markers on Sidebar": true, "Sidebar Position": pos, "Minimal Sidebar": mini } });
+        const w = await load({ storage: { "Scroll Markers": 3, "Sidebar Position": pos, "Minimal Sidebar": mini } });
         const cl = withScrollbars(w, true);
         assert.equal(cl.contains("st-sidebar-markers"), want, "position " + pos + " mini " + mini);
         assert.equal(cl.contains("st-clear-markers"), !want);
@@ -117,8 +130,8 @@ test("Scroll Markers on Sidebar: only with a right or left full sidebar, and it 
     assert.match(css, /:root\.st-sidebar-markers\.left-sidebar #you-scroll-rail \.you-marker \{\s*right: calc\(100% - 300px\);/);
 });
 
-test("Scroll Markers on Sidebar: the nav row keeps the site's spot", async () => {
-    const w = await load({ storage: { "Scroll Markers on Sidebar": true, "Sidebar Position": 1 } });
+test("Scroll Markers, On Sidebar: the nav row keeps the site's spot", async () => {
+    const w = await load({ storage: { "Scroll Markers": 3, "Sidebar Position": 1 } });
     const box = addTS(w);
     withScrollbars(w, true);
     w.__ST.$SS.applyNavButtons();
@@ -163,4 +176,15 @@ test("Magnify Scroll Markers: turning it off leaves the markers alone", async ()
     w.__ST.$SS._markerX = 1000;
     await hover(w, 1000, 4 + 40 * (w.innerHeight - 12) / 100);
     assert.equal(w.document.querySelector(".you-marker").style.transform, "");
+});
+
+test("Scroll Markers: importing a v1.0.35-36 export maps the old checkboxes", async () => {
+    for (const [old, want] of [[{ "Scroll Markers on Sidebar": true }, 3], [{ "Clear Scroll Markers": false }, 1], [{ "Clear Scroll Markers": true, "Scroll Markers on Sidebar": false }, 2], [{ "Scroll Markers": 1, "Scroll Markers on Sidebar": true }, 1]]) {
+        const w = await load({ storage: { "Scroll Markers": 2 } });
+        const { $SS } = w.__ST;
+        $SS.options.importSettings(old);
+        assert.equal($SS.Config.get("Scroll Markers"), want, JSON.stringify(old));
+        assert.equal($SS.Config.get("Clear Scroll Markers"), undefined);
+        assert.equal($SS.Config.get("Scroll Markers on Sidebar"), undefined);
+    }
 });

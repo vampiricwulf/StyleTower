@@ -1,3 +1,10 @@
+### v1.0.37
+*2026-12-02*
+
+- **Scroll Markers is one dropdown**: Clear Scroll Markers and Scroll Markers on Sidebar became a single Scroll Markers option with Window Edge (TS's own spot), Clear of Scrollbar (default: 16px in when the scrollbar floats over the page) and On Sidebar (along a Right or Left sidebar's inner edge; elsewhere as Clear of Scrollbar)
+  - Saved checkboxes carry over once (Sidebar on → On Sidebar, Clear off → Window Edge), and importing a v1.0.35-36 export maps them the same way
+- Tests: the dropdown, the one-time conversion, a saved value winning over stale checkboxes, and old exports (256 tests)
+
 ### v1.0.36
 *2026-12-02*
 
