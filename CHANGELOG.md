@@ -1,3 +1,16 @@
+### v1.0.38
+*2026-12-02*
+
+- **Settings safety fixes** from an audit of every migration, export, import and restore path:
+  - Discard in the options panel could lose mascot edits: the one-time mascot Scale conversion re-ran during the live preview and could store the panel's unsaved mascot list. It now works only on the saved list, and not while the panel is open
+  - An update that changes the number of default themes now moves the Dark Theme and Light Theme slots (System Theming) and NSFW Theme along with Selected Theme, so a slot set to a custom theme keeps it
+  - Exports from v1.0.0-1.0.7 keep Animated GIF Thumbnails on import (as Replace Thumbnails, GIF only), and the load that converts that setting exports the converted values
+  - The Scroll Markers conversion keeps the old checkboxes until the new value is stored, so a full or blocked storage cannot drop the choice
+  - Export rebuilds the file when clicked, so changes from the navigation button editor, a theme import or Restore since the panel opened are included
+  - Saved Holotower values (name, email, password and the rest) export exactly as the site stores them; a name like `007` or a password like `true` used to come back changed. Older exports still import
+- **StyleChan v1.10 imports**: its per-mascot layer and catalog flags map to Mascots Overlap Posts and Hide Mascots in Catalog (a mascot above the posts puts them above; one shown in the catalog shows them)
+- Tests: a regression test per fix, each failing on the previous code (265 tests)
+
 ### v1.0.37
 *2026-12-02*
 

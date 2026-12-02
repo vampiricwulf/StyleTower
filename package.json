@@ -1,6 +1,6 @@
 {
   "name": "StyleTower",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "private": true,
   "description": "Customizable themes for holotower.org.",
   "scripts": {

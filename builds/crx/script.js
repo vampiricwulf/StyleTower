@@ -293,7 +293,7 @@
     },
         NAME = "StyleTower",
         NAMESPACE = "StyleTower.",
-        VERSION = "1.0.37",
+        VERSION = "1.0.38",
         CHANGELOG = "https://github.com/vampiricwulf/StyleTower/releases/latest",
         themeInputs = [{
             dName: "Reply Background",
@@ -1066,13 +1066,16 @@
                     // Correct selected theme after updating
                     // and the number defaults has changed.
                     var ntThemes = $SS.Themes.defaults.length,
-                        otThemes = $SS.Config.get("Total Themes"),
-                        sTheme = $SS.Config.get("Selected Theme");
+                        otThemes = $SS.Config.get("Total Themes");
 
-                    if (otThemes !== ntThemes && otThemes != undefined && sTheme >= otThemes) {
-                        sTheme += ntThemes - otThemes;
-                        $SS.Config.set("Selected Theme", sTheme);
-                    }
+                    // Custom themes follow the defaults, so every stored index
+                    // past the old defaults moves (System Theming's Dark/Light
+                    // slots too, and the NSFW Theme kept for StyleChan exports)
+                    if (otThemes !== ntThemes && otThemes != undefined)
+                        ["Selected Theme", "NSFW Theme", "Dark Theme", "Light Theme"].forEach(function (k) {
+                            var v = parseInt($SS.Config.get(k), 10);
+                            if (!isNaN(v) && v >= otThemes) $SS.Config.set(k, v + ntThemes - otThemes);
+                        });
 
                     $SS.Config.set("VERSION", VERSION);
                     $SS.Config.set("Total Themes", ntThemes);
@@ -2509,9 +2512,22 @@
         // size x scale when marked "display". Nothing changes on screen. An
         // entry with an exact size already ignored its Scale, which is dropped
         migrateMascotScale: function () {
-            var list;
-            try { list = JSON.parse($SS.conf["Mascots"] || "[]"); } catch (e) { return; }
-            if (!Array.isArray(list)) return;
+            /* Works on the STORED list, never $SS.conf: while the options
+               panel is open conf holds its unsaved working copy, which
+               Discard must still be able to throw away. Not started from a
+               panel preview (each keystroke would load every image again);
+               the next page load picks it up */
+            var panelOpen = function () { return !!document.getElementById("oneechan-options"); },
+                stored = function () {
+                    var v = $SS.Config.get("Mascots");
+                    if (Array.isArray(v) && typeof v[1] === "string") v = v[0]; // the default entry
+                    if (Array.isArray(v)) return v;
+                    try { v = JSON.parse(v || "[]"); } catch (e) { return null; }
+                    return Array.isArray(v) ? v : null;
+                };
+            if (panelOpen()) return;
+            var list = stored();
+            if (!list) return;
             var hasScale = function (m) {
                     return !!(m && m.url && parseInt(m.scale, 10) && parseInt(m.scale, 10) !== 100);
                 },
@@ -2530,10 +2546,13 @@
                     return changed;
                 },
                 save = function (current) {
-                    $SS.conf["Mascots"] = JSON.stringify(current);
-                    $SS.Config.set("Mascots", $SS.conf["Mascots"]);
+                    var json = JSON.stringify(current);
+                    $SS.Config.set("Mascots", json);
+                    // A panel opened meanwhile owns conf until it saves or discards
+                    if (panelOpen()) return;
+                    $SS.conf["Mascots"] = json;
                     // Export reads this snapshot (rebuilt only by Config.init)
-                    if ($SS.exportOptions) $SS.exportOptions["Mascots"] = $SS.conf["Mascots"];
+                    if ($SS.exportOptions) $SS.exportOptions["Mascots"] = json;
                 },
                 todo = list.filter(function (m) { return hasScale(m) && !sized(m); });
             if (!todo.length) {
@@ -2543,9 +2562,8 @@
             var widths = {}, left = todo.length;
             var finish = function () {
                 if (--left) return;
-                var current;
-                try { current = JSON.parse($SS.conf["Mascots"] || "[]"); } catch (e) { return; }
-                if (!Array.isArray(current)) return;
+                var current = stored();
+                if (!current) return;
                 var changed = dropStale(current);
                 current.forEach(function (m) {
                     if (!hasScale(m) || sized(m) || !(m.url in widths)) return;
@@ -3737,12 +3755,14 @@
                         newRaw = $SS.hasGM ? GM_getValue(NAMESPACE + "Replace Thumbnails") :
                             localStorage.getItem(NAMESPACE + "Replace Thumbnails");
                     if (oldGif === true && newRaw == undefined) {
-                        this.set("Replace Thumbnails", true);
-                        this.set("Replace JPG", false);
-                        this.set("Replace PNG", false);
-                        $SS.conf["Replace Thumbnails"] = true;
-                        $SS.conf["Replace JPG"] = false;
-                        $SS.conf["Replace PNG"] = false;
+                        var gifVals = { "Replace Thumbnails": true, "Replace JPG": false, "Replace PNG": false }, gifOk = true;
+                        for (var gk in gifVals) {
+                            if (!this.set(gk, gifVals[gk])) gifOk = false;
+                            if (!(overrides && gk in overrides)) $SS.conf[gk] = $SS.exportOptions[gk] = gifVals[gk];
+                        }
+                        if (gifOk) this.remove("Animated GIF Thumbnails");
+                    } else if (oldGif !== undefined && newRaw != undefined) {
+                        this.remove("Animated GIF Thumbnails");
                     }
                 } catch (e) {}
 
@@ -3761,13 +3781,18 @@
                     var oldSide = this.get("Scroll Markers on Sidebar"), oldClear = this.get("Clear Scroll Markers");
                     if (oldSide !== undefined || oldClear !== undefined) {
                         var markerPos = oldSide === true ? 3 : (oldClear === false ? 1 : 2);
-                        if (($SS.hasGM ? GM_getValue(NAMESPACE + "Scroll Markers") :
-                                localStorage.getItem(NAMESPACE + "Scroll Markers")) == undefined) {
-                            this.set("Scroll Markers", markerPos);
+                        var markerOk = ($SS.hasGM ? GM_getValue(NAMESPACE + "Scroll Markers") :
+                                localStorage.getItem(NAMESPACE + "Scroll Markers")) != undefined;
+                        if (!markerOk) {
+                            markerOk = this.set("Scroll Markers", markerPos);
                             if (!(overrides && "Scroll Markers" in overrides)) $SS.conf["Scroll Markers"] = $SS.exportOptions["Scroll Markers"] = markerPos;
                         }
-                        this.remove("Scroll Markers on Sidebar");
-                        this.remove("Clear Scroll Markers");
+                        // Old keys go only once the new one is stored, so a
+                        // failed write tries again next load
+                        if (markerOk) {
+                            this.remove("Scroll Markers on Sidebar");
+                            this.remove("Clear Scroll Markers");
+                        }
                     }
                 } catch (e) {}
 
@@ -3780,11 +3805,12 @@
                 var chanKeys = ["stylesheet", "name", "email", "password", "own_posts", "watch_js", "hidden_threads", "catalog"];
                 chanKeys.forEach(function (key) {
                     try {
-                        if (localStorage[key]) {
-                            var v;
-                            try { v = JSON.parse(localStorage[key]); } catch (er) { v = localStorage[key]; }
-                            $SS.exportOptions["SavedSite." + key] = v;
-                        }
+                        // The raw string, as the site stores it: parsing turned a
+                        // name or password that reads as JSON ("007", "true")
+                        // into something else on the way back. Import still
+                        // takes the parsed objects older exports hold
+                        if (localStorage[key])
+                            $SS.exportOptions["SavedSite." + key] = localStorage[key];
                     } catch (e) {}
                 });
 
@@ -4123,6 +4149,10 @@
                             btn.bind("click", function () {
                                 if ($("a[download]", tOptions).exists())
                                     return;
+                                // The nav editor, theme import and Restore write
+                                // storage directly; rebuild the snapshot (stored
+                                // values plus the panel's unsaved ones) first
+                                if ($("#oneechan-options").exists()) $SS.options.applyLive();
                                 var link = $("<a class='options-button' download='StyleTower v" + VERSION + " Settings.json' href='data:application/json;base64," + btoa(unescape(encodeURIComponent(JSON.stringify($SS.exportOptions, null, 2)))) + "'>Save me!");
                                 link.bind("click", function () {
                                     setTimeout(function () {
@@ -4642,7 +4672,17 @@
                     mascots = rawMascots;
                 }
                 if (Array.isArray(mascots)) {
-                    var grayAll = imported["Grayscale Mascots"] === true;
+                    var grayAll = imported["Grayscale Mascots"] === true,
+                        shownMascots = mascots.filter(function (m) { return m && (m.url || m.img) && m.enabled !== false; });
+                    // StyleChan v1.10 sets the layer and catalog visibility per
+                    // mascot; ours are global, so a mascot above the posts puts
+                    // them all above, and the catalog shows them unless all hide
+                    if (imported["Mascots Overlap Posts"] === undefined &&
+                        shownMascots.some(function (m) { return "layer" in m; }))
+                        imported["Mascots Overlap Posts"] = shownMascots.some(function (m) { return parseInt(m.layer, 10) === 1; });
+                    if (imported["Hide Mascots in Catalog"] === undefined &&
+                        shownMascots.some(function (m) { return typeof m.hideInCatalog === "boolean"; }))
+                        imported["Hide Mascots in Catalog"] = shownMascots.every(function (m) { return m.hideInCatalog === true; });
                     mascots = mascots.filter(function (m) {
                         return m && (m.url || m.img);
                     }).map(function (m) {
@@ -4681,6 +4721,17 @@
                         imported["Enable Mascots"] = true;
                 }
                 delete imported["Grayscale Mascots"];
+
+                // v1.0.0-1.0.7 exports: Animated GIF Thumbnails became the
+                // Replace Thumbnails group (GIF only, as the load-time migration)
+                if (imported["Replace Thumbnails"] === undefined && imported["Animated GIF Thumbnails"] !== undefined) {
+                    imported["Replace Thumbnails"] = imported["Animated GIF Thumbnails"] === true;
+                    if (imported["Replace Thumbnails"]) {
+                        if (imported["Replace JPG"] === undefined) imported["Replace JPG"] = false;
+                        if (imported["Replace PNG"] === undefined) imported["Replace PNG"] = false;
+                    }
+                }
+                delete imported["Animated GIF Thumbnails"];
 
                 // v1.0.35-36 exports: two checkboxes became the Scroll Markers dropdown
                 if (imported["Scroll Markers"] === undefined &&
