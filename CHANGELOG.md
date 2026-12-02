@@ -1,3 +1,13 @@
+### v1.0.36
+*2026-12-02*
+
+- **Watched threads are reachable**: the site's watcher list (hover the board link in the header) showed as a see-through block in the page flow because StyleTower turns off the site stylesheet; it is now a themed dropdown under the link, with a hover bridge so it stays open on the way down, and says "No watched threads" when empty
+- **Watched button** in the header: an eye with a count of watched threads opens a panel listing them by board, each linked, with × to stop watching; it follows changes from the thread menu and from other tabs
+- **Scroll markers fit the window**: TS's markers were mapped over the full window height, so the first sat under the fixed header and the last ran off the bottom; they now fill the space between the header and 4px above the bottom
+- **Magnify Scroll Markers** (new option, on by default): the markers grow like a dock as the mouse approaches, the nearest the most, so they are easier to see and click. It reads no layout while the mouse moves and grows them with transforms
+- **Scroll Markers on Sidebar** (new option, off by default): with a Right or Left sidebar, the markers sit along the sidebar's inner edge, away from the scrollbar, and grow into the sidebar
+- Tests: watcher dropdown and Watched button, marker padding, the sidebar option and its sidebar conditions, magnification near, gradual, far and off (250 tests)
+
 ### v1.0.35
 *2026-12-02*
 

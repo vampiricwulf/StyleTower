@@ -254,6 +254,8 @@
         "Catalog Links": [false, "Converts board navigation links to catalog links."],
         "Highlight Posts Quoting You": [true, "Styles the highlight of posts quoting you (posts are marked by the site/Holotower TS)."],
         "Highlight Own Posts": [true, "Styles the highlight of your own posts (posts are marked by the site/Holotower TS)."],
+        "Scroll Markers on Sidebar": [false, "With a Right or Left sidebar (not Minimal), draw Holotower TS's scrollbar markers along the sidebar's inner edge instead of at the window's edge, away from the scrollbar (Clear Scroll Markers then has nothing to do)."],
+        "Magnify Scroll Markers": [true, "Holotower TS's scrollbar markers grow as the mouse approaches them, the nearest the most, so they are easier to see and click."],
         "Clear Scroll Markers": [true, "Move Holotower TS's scrollbar markers in from the window edge when the browser's scrollbar floats over the page (overlay scrollbars, as on Windows 11), where it covers them as the mouse approaches. No effect with a classic scrollbar."],
         ":: Posting": ["header", ""],
         "Show Original Form": [true, "Show the posting form at the top of the page. Uncheck to hide it and post through the quick reply instead."],
@@ -945,6 +947,8 @@
                         });
                 }
                 guard("initThreadFooter", $SS.initThreadFooter);
+                guard("initWatchButton", $SS.initWatchButton);
+                guard("initMarkerMagnify", $SS.initMarkerMagnify);
                 // Remember QR comments
                 guard("initRememberComment", $SS.initRememberComment);
                 // Native QR autohide (focus/hover behavior for Normal & Vertical Tabbed)
@@ -2292,6 +2296,175 @@
                     $SS.localJSON.set("watch_js", watchData);
                 }
             } catch (e) {}
+        },
+        /* Watched Threads: a header button (eye, with the count) that opens a
+           panel of the threads the site's watch.js keeps in localStorage
+           "watch_js" ({board: {threads: {id: ms}, slugs: {id: path}}}). The
+           site only lists them in a menu that opens while hovering a board
+           link in the header, which is easy to miss and closes as soon as
+           the mouse leaves that link */
+        watchedThreads: function () {
+            var data = $SS.localJSON.get("watch_js"), list = [];
+            if (!data || typeof data !== "object") return list;
+            Object.keys(data).forEach(function (board) {
+                var bc = data[board], threads = bc && bc.threads;
+                if (!threads || typeof threads !== "object") return;
+                Object.keys(threads).forEach(function (id) {
+                    if (!threads[id]) return;
+                    var slug = bc.slugs && typeof bc.slugs[id] === "string" && bc.slugs[id].charAt(0) === "/" ? bc.slugs[id] : "/" + board + "/res/" + id + ".html";
+                    list.push({ board: board, id: id, url: slug, since: +threads[id] || 0 });
+                });
+            });
+            return list.sort(function (a, b) { return b.since - a.since; });
+        },
+        unwatchThread: function (board, id) {
+            // The current thread through the site's own link, so its label
+            // (and TS's menu item that reads it) stays right
+            var own = document.querySelector("#watch-thread a");
+            if (own && $SS.location.board === board && $SS.getThreadId() === String(id) && /stop watching/i.test(own.textContent)) {
+                own.click();
+                return;
+            }
+            var data = $SS.localJSON.get("watch_js");
+            if (!data || !data[board] || !data[board].threads) return;
+            delete data[board].threads[id];
+            $SS.localJSON.set("watch_js", data);
+        },
+        refreshWatchButton: function () {
+            var btn = document.getElementById("st-watch-btn");
+            if (!btn) return;
+            var n = $SS.watchedThreads().length, count = btn.querySelector(".st-watch-count");
+            count.textContent = n ? String(n) : "";
+            btn.classList.toggle("st-watch-some", n > 0);
+            var panel = document.getElementById("st-watch-panel");
+            if (panel) $SS.renderWatchPanel(panel);
+        },
+        renderWatchPanel: function (panel) {
+            var esc = $SS.escapeHTML, list = $SS.watchedThreads(), html = "<div class='st-watch-head'>Watched Threads</div>";
+            if (!list.length) {
+                html += "<div class='st-watch-empty'>No watched threads. Use Watch thread in a post's menu to add one.</div>";
+            } else {
+                var cur = $SS.location.board + "/" + $SS.getThreadId();
+                html += list.map(function (t) {
+                    return "<div class='st-watch-row" + (t.board + "/" + t.id === cur ? " st-watch-current" : "") + "'>" +
+                        "<a class='st-watch-link' href='" + esc(t.url) + "'><span class='st-watch-board'>/" + esc(t.board) + "/</span> " + esc(t.id) + "</a>" +
+                        "<a class='st-watch-remove' href='javascript:;' title='Stop watching' data-board='" + esc(t.board) + "' data-id='" + esc(t.id) + "'>×</a></div>";
+                }).join("");
+            }
+            panel.innerHTML = html;
+        },
+        toggleWatchPanel: function (open) {
+            var panel = document.getElementById("st-watch-panel"), btn = document.getElementById("st-watch-btn");
+            if (open === undefined) open = !panel;
+            if (!open) {
+                if (panel) panel.remove();
+                if (btn) btn.classList.remove("st-watch-open");
+                return;
+            }
+            if (panel || !btn) return;
+            panel = document.createElement("div");
+            panel.id = "st-watch-panel";
+            $SS.renderWatchPanel(panel);
+            document.body.appendChild(panel);
+            btn.classList.add("st-watch-open");
+            // Under the button, kept inside the window
+            var r = btn.getBoundingClientRect(), w = panel.offsetWidth || 240;
+            panel.style.top = Math.round(r.bottom + 4) + "px";
+            panel.style.left = Math.round(Math.max(4, Math.min(r.right - w, (window.innerWidth || 1024) - w - 4))) + "px";
+            panel.addEventListener("click", function (e) {
+                var rm = e.target.closest && e.target.closest(".st-watch-remove");
+                if (!rm) return;
+                e.preventDefault();
+                $SS.unwatchThread(rm.getAttribute("data-board"), rm.getAttribute("data-id"));
+                setTimeout($SS.refreshWatchButton, 0);
+            });
+        },
+        initWatchButton: function () {
+            if (document.body && document.body.classList.contains("homepage-standard-mode")) return;
+            $.waitFor(".boardlist", function () {
+                var bl = document.querySelector(".boardlist.fixed") || document.querySelector(".boardlist:not(.bottom):not(.watch-menu)");
+                if (!bl || document.getElementById("st-watch-btn")) return;
+                var btn = document.createElement("a");
+                btn.id = "st-watch-btn";
+                btn.href = "javascript:;";
+                btn.title = "Watched Threads";
+                btn.innerHTML = "<i class='fa fa-eye'></i><span class='st-watch-count'></span>";
+                bl.appendChild(btn);
+                btn.addEventListener("click", function (e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    $SS.toggleWatchPanel();
+                });
+                $SS.refreshWatchButton();
+                if ($SS._watchBound) return;
+                $SS._watchBound = true;
+                document.addEventListener("click", function (e) {
+                    var panel = document.getElementById("st-watch-panel");
+                    if (panel && !panel.contains(e.target) && !(e.target.closest && e.target.closest("#st-watch-btn"))) $SS.toggleWatchPanel(false);
+                    // Watching through the site's link or TS's menu item
+                    if (e.target.closest && e.target.closest("#watch-thread, .watch-remove")) setTimeout($SS.refreshWatchButton, 0);
+                }, true);
+                document.addEventListener("keydown", function (e) {
+                    if (e.key === "Escape" && document.getElementById("st-watch-panel")) $SS.toggleWatchPanel(false);
+                });
+                // Another tab watched or unwatched something
+                window.addEventListener("storage", function (e) {
+                    if (e.key === "watch_js") $SS.refreshWatchButton();
+                });
+            });
+        },
+        /* Magnify Scroll Markers: like a dock, TS's markers (#you-scroll-rail
+           .you-marker, each position: fixed from its --top/--height in vh)
+           grow as the mouse nears them, the nearest the most. Positions come
+           from those variables and one cached horizontal measurement, so a
+           mouse move reads no layout; growth is a transform (no reflow) */
+        markerMagnify: { reach: 110, maxX: 2.6, maxY: 1.8 },
+        initMarkerMagnify: function () {
+            if (!$SS.location.reply || $SS._markerMagnify) return;
+            $SS._markerMagnify = true;
+            var pending = false, mx = 0, my = 0, active = false;
+            var reset = function (rail) {
+                Array.prototype.forEach.call(rail.children, function (m) { m.style.transform = ""; });
+                active = false;
+            };
+            var frame = function () {
+                pending = false;
+                var rail = document.getElementById("you-scroll-rail");
+                if (!rail || !rail.children.length) return;
+                if ($SS.conf["Magnify Scroll Markers"] !== true) { if (active) reset(rail); return; }
+                var first = rail.children[0];
+                if ($SS._markerX == null) {
+                    // Untransformed layout box of a fixed element, measured once
+                    var t = first.style.transform;
+                    first.style.transform = "";
+                    $SS._markerX = first.offsetLeft + first.offsetWidth / 2;
+                    first.style.transform = t;
+                }
+                var k = $SS.markerMagnify, dx = Math.abs(mx - $SS._markerX);
+                if (dx > k.reach) { if (active) reset(rail); return; }
+                var H = window.innerHeight || 0,
+                    hh = parseFloat(document.body.style.getPropertyValue("--header-height")) || 0,
+                    span = H - hh - 12;
+                active = true;
+                Array.prototype.forEach.call(rail.children, function (m) {
+                    var top = hh + 4 + (parseFloat(m.style.getPropertyValue("--top")) || 0) * span / 100,
+                        h = Math.max(5, (parseFloat(m.style.getPropertyValue("--height")) || 0) * span / 100),
+                        dy = my < top ? top - my : (my > top + h ? my - top - h : 0),
+                        d = Math.sqrt(dx * dx + dy * dy),
+                        f = d >= k.reach ? 0 : Math.pow(1 - d / k.reach, 2);
+                    m.style.transform = f ? "scale(" + (1 + (k.maxX - 1) * f).toFixed(3) + "," + (1 + (k.maxY - 1) * f).toFixed(3) + ")" : "";
+                });
+            };
+            document.addEventListener("mousemove", function (e) {
+                mx = e.clientX;
+                my = e.clientY;
+                if (!pending) { pending = true; requestAnimationFrame(frame); }
+            }, { passive: true });
+            document.addEventListener("mouseleave", function () {
+                var rail = document.getElementById("you-scroll-rail");
+                if (rail && active) reset(rail);
+            });
+            window.addEventListener("resize", function () { $SS._markerX = null; });
         },
         replacePostMenuBtn: function (root) {
             root = root || document;
@@ -3855,6 +4028,8 @@
                                 "Reduce Mascot Opacity": "added",
                                 "Mascot Max Width": "added",
                                 "Clear Scroll Markers": "added",
+                                "Scroll Markers on Sidebar": "added",
+                                "Magnify Scroll Markers": "added",
                                 "Use StyleTower Icons": "changed",
                                 "Style Holotower TS Notifications": "changed",
                                 "Margin Between Replies": "changed",
@@ -6503,7 +6678,13 @@
                 cl.toggle("catalog-background", $SS.conf["Show Background"] === true);
                 cl.toggle("catalog-thumbsize", $SS.conf["Unified Thumbnail Size"] === true);
                 cl.toggle("use-sc-icons", $SS.conf["Use StyleTower Icons"] === true);
-                cl.toggle("st-clear-markers", $SS.conf["Clear Scroll Markers"] === true && $SS.overlayScrollbars());
+                // On the sidebar the markers are away from the scrollbar
+                var sidebarMarkers = $SS.conf["Scroll Markers on Sidebar"] === true && !isHome &&
+                    ($SS.conf["Sidebar Position"] === 1 || $SS.conf["Sidebar Position"] === 2) && $SS.conf["Minimal Sidebar"] !== true;
+                cl.toggle("st-sidebar-markers", sidebarMarkers);
+                cl.toggle("st-clear-markers", !sidebarMarkers && $SS.conf["Clear Scroll Markers"] === true && $SS.overlayScrollbars());
+                // Where the markers sit changed: measure it again
+                $SS._markerX = null;
                 // The default nav row's offset depends on the icons' width and the markers
                 if ($SS.location.reply && $SS.applyNavButtons) $SS.applyNavButtons();
                 cl.toggle("highlight-you", $SS.conf["Highlight Posts Quoting You"] === true);
