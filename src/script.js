@@ -943,6 +943,7 @@
                             if (ti && stats.parentNode !== ti) ti.appendChild(stats);
                         });
                 }
+                guard("initThreadFooter", $SS.initThreadFooter);
                 // Remember QR comments
                 guard("initRememberComment", $SS.initRememberComment);
                 // Native QR autohide (focus/hover behavior for Normal & Vertical Tabbed)
@@ -1364,6 +1365,83 @@
             // also changes how the row packs and spaces its items
             box.classList.toggle("st-nav-reversed", s.reverse);
             box.style.setProperty("--st-nav-gap", s.gap + "px");
+        },
+        /* Thread footer as a row of pills: [Return] [Go to top] [Catalog]
+           [Update] (☐ Auto Scroll) (☐ Auto) 5 arrive as bracketed links,
+           bracket/parenthesis text nodes and bare checkboxes followed by
+           their label text, from the site, auto-reload.js, TS and our Auto
+           Scroll. Strip the punctuation, mark links as pills and wrap each
+           shown checkbox with its text in a label pill. Idempotent: it runs
+           again whenever the site, TS or we add to or rebuild the footer */
+        pillThreadFooter: function () {
+            var strip = function (node, re) {
+                var t = node.nodeValue, n = t.replace(re, "").replace(/\s+/g, " ").trim();
+                if (n !== t) node.nodeValue = n;
+            };
+            var bracketed = /^\s*\[|\]\s*$/g, punct = /[\[\]()]/g;
+            var pillLink = function (a) {
+                if (!a.classList.contains("st-pill")) a.classList.add("st-pill");
+                Array.prototype.forEach.call(a.childNodes, function (c) { if (c.nodeType === 3) strip(c, bracketed); });
+            };
+            // Whitespace between pills is the row's gap now
+            var dropBlank = function (box) {
+                Array.prototype.slice.call(box.childNodes).forEach(function (c) {
+                    if (c.nodeType === 3 && !c.nodeValue.trim()) box.removeChild(c);
+                });
+            };
+            var links = document.getElementById("thread-links");
+            if (links) {
+                Array.prototype.forEach.call(links.children, function (a) { if (a.tagName === "A") pillLink(a); });
+                dropBlank(links);
+            }
+            var up = document.getElementById("updater");
+            if (!up) return;
+            var shown = function (el) { return el.style.display !== "none"; },
+                isBox = function (el) { return el.nodeType === 1 && el.tagName === "INPUT" && el.type === "checkbox" && shown(el); };
+            Array.prototype.slice.call(up.childNodes).forEach(function (c) {
+                if (c.nodeType === 3) strip(c, punct);
+                else if (c.tagName === "A") pillLink(c);
+            });
+            // A checkbox and the text up to the next control become one label
+            Array.prototype.slice.call(up.children).forEach(function (box) {
+                if (!isBox(box)) return;
+                var label = document.createElement("label");
+                label.className = "st-pill st-pill-check";
+                up.insertBefore(label, box);
+                var n = box;
+                while (n) {
+                    var next = n.nextSibling;
+                    label.appendChild(n);
+                    if (!next || next.nodeType === 1 && (next.tagName === "A" || next.tagName === "LABEL" || next.id === "update_secs" || isBox(next))) break;
+                    n = next;
+                }
+            });
+            // Text the site or our Auto Scroll put inside a label later
+            Array.prototype.forEach.call(up.querySelectorAll("label.st-pill"), function (label) {
+                Array.prototype.forEach.call(label.childNodes, function (c) { if (c.nodeType === 3) strip(c, punct); });
+                dropBlank(label);
+            });
+            dropBlank(up);
+        },
+        initThreadFooter: function () {
+            if (!$SS.location.reply) return;
+            $.waitFor("#thread-interactions", function (ti) {
+                $SS.pillThreadFooter();
+                if (ti._stPillObserved || typeof MutationObserver === "undefined") return;
+                ti._stPillObserved = true;
+                var queued = false;
+                new MutationObserver(function (muts) {
+                    if (queued) return;
+                    // The countdown ticks every second; nothing to do for it
+                    for (var i = 0; i < muts.length; i++) {
+                        var t = muts[i].target;
+                        if (t.nodeType === 1 && (t.id === "update_secs" || (t.closest && t.closest("#update_secs")))) continue;
+                        queued = true;
+                        setTimeout(function () { queued = false; $SS.pillThreadFooter(); }, 0);
+                        return;
+                    }
+                }).observe(ti, { childList: true, subtree: true });
+            });
         },
         initNavButtons: function () {
             if (!$SS.location.reply) return;

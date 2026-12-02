@@ -1,3 +1,12 @@
+### v1.0.34
+*2026-12-02*
+
+- **Thread footer as pill buttons**: Return, Go to top, Catalog, Update and the Auto Scroll and Auto checkboxes are now rounded, themed pills in one evenly spaced row that wraps cleanly, with the update countdown after them
+  - The site now brackets its Catalog link itself, so StyleTower's own brackets made it `[[Catalog]]`; the footer drops all brackets and parentheses instead (the header's Catalog link keeps its brackets)
+  - Each checkbox shares a pill with its label, so the whole pill toggles it
+  - Links TS adds later (Thread New Posts) and an updater the site rebuilds become pills too; the countdown ticking does not trigger the pass
+- Tests: the footer's pills, labels, later additions, rebuilt updater and countdown (226 tests)
+
 ### v1.0.33
 *2026-12-02*
 

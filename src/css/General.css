@@ -341,17 +341,55 @@ a.st-index-hide {
 a.st-index-hide:has(+ .post.reply[style*='display: none']) {
   display: none !important;
 }
-#update_thread {
-  padding-left: 0 !important;
-}
-/* Bracket the Catalog links to match the neighboring nav links */
-#thread-catalog::before,
+/* Bracket the header's Catalog link to match the neighboring nav links */
 header div.subtitle a::before {
   content: '[';
 }
-#thread-catalog::after,
 header div.subtitle a::after {
   content: ']';
+}
+/* Thread footer pills (pillThreadFooter): the links, Update and each
+   checkbox with its label, in rows that wrap with an even gap */
+#thread-links,
+#updater {
+  float: left;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 6px 6px 0;
+}
+#thread-interactions .st-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 24px;
+  padding: 0 11px !important;
+  margin: 0;
+  border: 1px solid var(--sc-brderColor);
+  border-radius: 12px;
+  background: var(--sc-mainColor);
+  color: var(--sc-linkColor) !important;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none !important;
+  cursor: pointer;
+}
+#thread-interactions .st-pill:hover {
+  border-color: var(--sc-linkHColor);
+  color: var(--sc-linkHColor) !important;
+}
+#thread-interactions .st-pill-check {
+  color: var(--sc-textColor) !important;
+}
+#thread-interactions .st-pill-check input {
+  margin: 0;
+}
+#update_secs {
+  min-width: 2ch;
+  opacity: .7;
+  font-variant-numeric: tabular-nums;
 }
 #thread-interactions {
   margin-bottom: 5px;
