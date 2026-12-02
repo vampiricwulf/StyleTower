@@ -1,3 +1,15 @@
+### v1.0.40
+*2026-12-02*
+
+- **Watched panel shows what's new**: each watched thread lists its subject (or the start of its first post), an "N new" badge, its reply count and how long ago it was last posted in; threads with new posts come first, and a thread that is gone shows struck through with 404 (still named)
+  - Counts match the site's watcher: posts newer than the last time you saw the thread. The panel checks the threads when it opens (a few at a time, each at most every 30 seconds); the list is up at once and fills in
+  - Rows keep their order and update in place while the panel is open, so nothing moves under the pointer; the panel grows leftward from the button and stays in the window
+  - The eye button shows **+N** in the link color when there are new posts: the panel's own counts right after a check, the site's watcher's otherwise. A board-watched board's new-thread count is not mistaken for posts, and a thread unwatched from the panel stops counting at once (the site keeps counting it until a reload)
+- **Purge 404s**: a button in the panel removes every watched thread that is gone
+- **Auto-Purge 404 Threads** (new option, Off by default): When Found removes gone threads as soon as the panel finds them; In the Background also checks the watched threads every 10 minutes while a Holotower page is visible (one tab checks for all) and says how many it removed
+  - The site's watcher puts a thread back when an open page shows it, so a page left on the dead thread keeps it (its 404 badge says enough), and a thread put back after a purge goes again without another notice
+- Tests: counts, titles, 404s, ordering, the button total, purge, both auto-purge modes and the re-add case (297 tests)
+
 ### v1.0.39
 *2026-12-02*
 
