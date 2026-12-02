@@ -76,7 +76,8 @@
 }
 /* Floating QR button: keeps the site's default icon; a custom image can be
    set via the QR Button Image option (rule emitted in setThemeVariables). */
-/* Scroll arrows (site navbuttons.js): replace the PNGs with theme-colored SVGs */
+/* Scroll arrows (site navbuttons.js): replace the PNGs with theme-colored
+   jump-to-edge marks, an arrow onto a bar (↑ is the same icon rotated) */
 :root.use-sc-icons #scroll-buttons img {
   display: none;
 }
@@ -85,7 +86,7 @@
   display: block;
   width: 32px;
   height: 32px;
-  background-image: var(--sc-icon-navArrow);
+  background-image: var(--sc-icon-navEdge);
   background-position: center;
   background-repeat: no-repeat;
   background-size: contain;
@@ -97,7 +98,7 @@
 :root.use-sc-icons #scroll-buttons a#nav-to-top::before {
   transform: rotate(180deg);
 }
-/* Holotower TS 2.9's last-read button: the nav arrow onto a bar, in the
+/* Holotower TS 2.9's last-read button: a "new" pill, in the
    arrows' 32px box so it reads as their sibling. TS fades the anchor itself
    on mouseover (inline opacity .7), which on top of the ::before's .7 left
    it with no hover change; the ::before alone does the fade here */

@@ -1,3 +1,10 @@
+### v1.0.33
+*2026-12-02*
+
+- **New navigation button icons**: ↑ and ↓ are now jump-to-edge marks, an arrow onto a bar (⤒ ⤓), and TS's last-read button is a "new" pill, the meaning of TS's own image. The arrow onto a bar it had before read as "jump to the end", the same job as ↓
+  - The pill's letters are cut out of it, so the page shows through them on any theme
+- Tests: the edge bar on the arrow icon and the "new" pill's text and cut-out (220 tests)
+
 ### v1.0.32
 *2026-11-30*
 

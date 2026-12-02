@@ -209,11 +209,12 @@ test("a stored position survives an options Save and is exported", async () => {
 test("the navigation arrows use a tightly cropped, centered icon so neither order has hidden padding", async () => {
     const w = await load();
     const vars = w.document.getElementById("sc-theme-vars").textContent;
-    assert.match(vars, /--sc-icon-navArrow:url\("data:image\/svg\+xml,<svg viewBox='6\.5 7\.5 19 17'/);
+    assert.match(vars, /--sc-icon-navEdge:url\("data:image\/svg\+xml,<svg viewBox='6\.5 7\.5 19 19\.5'/);
+    assert.match(vars, /--sc-icon-navEdge:[^;]*<rect /, "the arrow runs onto a bar: jump to the edge");
     const fs = require("fs"), path = require("path");
     const icons = fs.readFileSync(path.join(require("./harness").ROOT, "src", "css", "Icons.css"), "utf8");
     const scroll = icons.slice(icons.indexOf("#scroll-buttons a::before"));
-    assert.match(scroll, /background-image:\s*var\(--sc-icon-navArrow\)/);
+    assert.match(scroll, /background-image:\s*var\(--sc-icon-navEdge\)/);
     assert.doesNotMatch(scroll.split("}")[0], /downArrow/);
     assert.match(icons, /a\.inline-active[\s\S]*?var\(--sc-icon-downArrow\)/, "the backlink arrow keeps its icon");
 });
@@ -337,6 +338,10 @@ test("TS's last-read button: themed icon at the arrows' size, and Reverse keeps 
     const w = await load();
     const vars = w.document.getElementById("sc-theme-vars").textContent;
     assert.match(vars, /--sc-icon-navLastRead:url\("data:image\/svg\+xml,<svg /);
+    // TS's own meaning, "new", as a pill with the letters masked out; the
+    // mask reference's # is escaped inside the data URI
+    assert.match(vars, /--sc-icon-navLastRead:[^;]*>new<\/text>/);
+    assert.match(vars, /--sc-icon-navLastRead:[^;]*mask='url\(%23m\)'/);
     const fs = require("fs"), path = require("path"), root = require("./harness").ROOT;
     const icons = fs.readFileSync(path.join(root, "src", "css", "Icons.css"), "utf8");
     const rule = icons.slice(icons.indexOf("#scroll-buttons a#nav-to-new::before")).split("}")[0];
