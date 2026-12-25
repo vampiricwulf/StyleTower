@@ -3,46 +3,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { load } = require("./harness");
 
-// The menu site watch.js builds inside a header board link on hover
-function addWatchMenu(w, items) {
-    const d = w.document;
-    const link = d.querySelector(".boardlist a") || d.querySelector("a");
-    const menu = d.createElement("div");
-    menu.className = "boardlist top cb-menu watch-menu";
-    menu.setAttribute("data-board", "hlgg");
-    menu.style.cssText = "top: 30.5px; left: 2px; right: auto; font-style: normal;";
-    menu.innerHTML = items.map(t => '<a href="/hlgg/res/' + t + '.html" data-thread="' + t + '" class="cb-menuitem"><span>#' + t + '</span><span class="cb-uri watch-remove">(3)</span></a>').join("");
-    link.appendChild(menu);
-    return menu;
-}
-
 const css = () => {
     const fs = require("fs"), path = require("path"), root = require("./harness").ROOT;
     return fs.readFileSync(path.join(root, "src", "css", "General.css"), "utf8");
 };
 
-test("thread watcher: the hover menu drops down as a themed panel", async () => {
-    const all = css();
-    const rule = all.slice(all.indexOf(":root .boardlist.cb-menu.watch-menu,")).split("}")[0];
-    assert.match(rule, /position:\s*absolute !important/, "out of the header's text flow");
-    assert.match(rule, /top:\s*calc\(100% - 8px\) !important/);
-    assert.match(rule, /border-top:\s*8px solid transparent !important/, "a band the mouse crosses without leaving the board link");
-    assert.match(rule, /background-clip:\s*padding-box !important/);
-    assert.match(rule, /background:\s*rgb\(var\(--sc-mainColor-rgb\)\) !important/, "not the header's background");
-    assert.match(rule, /padding:\s*4px 0 !important/, "not the header's padding");
-    assert.match(rule, /max-height:\s*60vh/);
-    assert.match(rule, /overflow-y:\s*auto/);
-    assert.match(all, /:root\.header-gradient \.boardlist\.cb-menu\.watch-menu \{/, "beats the header gradient rule too");
-});
-
-test("thread watcher: rows and the empty state", async () => {
-    const all = css();
-    assert.match(all, /\.boardlist \.watch-menu a\.cb-menuitem \{\s*display:\s*flex;/);
-    assert.match(all, /\.boardlist \.watch-menu:empty::before \{\s*content:\s*'No watched threads';/);
-    const w = await load();
-    const menu = addWatchMenu(w, ["337342", "8429615"]);
-    assert.equal(menu.querySelectorAll("a.cb-menuitem").length, 2);
-    assert.equal(w.document.querySelectorAll("#StyleTowerLink").length, w.document.querySelectorAll(".boardlist:not(.watch-menu)").length, "no StyleTower link added to the menu");
+test("Watched panel: replaces the site's hover menu and TS's panel, but not on the home page", () => {
+    assert.match(css(), /\.boardlist \.watch-menu,\r?\nbody:not\(\.homepage-standard-mode\) #ts-watcher \{\s*display:\s*none !important;/);
 });
 
 const WATCH = JSON.stringify({
@@ -127,6 +94,7 @@ test("Watched panel: the current thread is removed through the site's own link",
     d.querySelector("#st-watch-panel .st-watch-remove").click();
     await new Promise(r => setTimeout(r, 10));
     assert.equal(clicked, 1, "the site's link did the unwatching");
+    assert.ok(d.getElementById("st-watch-panel"), "the panel stays open");
     assert.equal(d.querySelector("#st-watch-btn .st-watch-count").textContent, "");
 });
 
@@ -408,4 +376,391 @@ test("Watched panel: a 404'd row keeps its title and tooltip", async () => {
     assert.ok(row.classList.contains("st-watch-dead"));
     assert.equal(row.querySelector(".st-watch-title").textContent, "Fubuki general");
     assert.equal(row.querySelector(".st-watch-link").title, "Fubuki general");
+});
+
+test("Watched panel: threads with new replies to (You) are red", async () => {
+    const now = Date.now(), old = sec(now - 7200e3), fresh = sec(now - 600e3);
+    const q = (id, text) => '<a onclick="highlightReply(\'' + id + '\', event);" href="/hlgg/res/100.html#' + id + '">' + (text || "&gt;&gt;" + id) + "</a><br/>hi";
+    const thread = (no, ...posts) => ({ posts: [{ no, time: old }, ...posts] });
+    const api = {
+        "hlgg/100": thread(100, { no: 101, time: old }, { no: 102, time: fresh, com: q(101) }, { no: 103, time: fresh, com: q(101) }, { no: 104, time: fresh, com: q(1010) }),
+        "hlgg/200": thread(200, { no: 201, time: old, com: q(101) }, { no: 202, time: fresh, com: q(999) }), // the reply to you is not new
+        "hlgg/300": thread(300, { no: 301, time: fresh, com: q(77, "&gt;&gt;&gt;/vt/77") }), // another board
+        "hlgg/400": thread(400, { no: 401, time: fresh, com: q(101) }), // your own post
+        "hlgg/500": thread(500, { no: 501, time: fresh, com: "&gt;&gt;101 not a link, " + q(77) }) // 77 is yours on /vt/ only
+    };
+    const threads = {};
+    [100, 200, 300, 400, 500].forEach(i => { threads[i] = now - 3600e3; });
+    const w = await load({ setup: w => {
+        watchSetup(JSON.stringify({ hlgg: { threads, slugs: {} } }))(w);
+        w.localStorage.setItem("own_posts", JSON.stringify({ hlgg: ["101", "401"], vt: [77] }));
+        threadApi(api)(w);
+    } });
+    await new Promise(r => setTimeout(r, 30));
+    const d = w.document, btn = d.getElementById("st-watch-btn");
+    btn.click();
+    await new Promise(r => setTimeout(r, 60));
+    const red = [...d.querySelectorAll("#st-watch-panel .st-watch-you")].map(r => r.getAttribute("data-key")).sort();
+    assert.deepEqual(red, ["hlgg/100", "hlgg/300"]);
+    assert.match(d.querySelector("[data-key='hlgg/100'] .st-watch-new-count").title, /, 2 replies to you$/);
+    assert.ok(btn.classList.contains("st-watch-you"));
+    // Both read since: no longer red
+    Object.assign(threads, { 100: now, 300: now });
+    w.localStorage.setItem("watch_js", JSON.stringify({ hlgg: { threads, slugs: {} } }));
+    w.__ST.$SS.refreshWatchButton();
+    assert.ok(!btn.classList.contains("st-watch-you"));
+});
+
+// A board link as the site's watcher marks it
+function boardLink(w, board, attr) {
+    const a = w.document.createElement("a");
+    a.href = "/" + board + "/";
+    a.textContent = board;
+    a.setAttribute(attr || "data-board", board);
+    w.document.querySelector(".boardlist").appendChild(a);
+    return a;
+}
+const over = (w, el) => el.dispatchEvent(new w.MouseEvent("mouseover", { bubbles: true }));
+const keys = w => [...w.document.querySelectorAll("#st-watch-panel .st-watch-row")].map(r => r.getAttribute("data-key"));
+const sleepFor = ms => new Promise(r => setTimeout(r, ms));
+
+test("Watched panel: hovering a board link lists that board's threads until the mouse leaves", async () => {
+    const w = await load({ setup: w => { watchSetup(WATCH)(w); threadApi({ "vt/77": 404 })(w); } });
+    await sleepFor(30);
+    const d = w.document, hlgg = boardLink(w, "hlgg"), vt = boardLink(w, "vt", "data-ts-watch-board"), none = boardLink(w, "none");
+    const panel = () => d.getElementById("st-watch-panel");
+    over(w, none);
+    assert.equal(panel(), null, "nothing watched there");
+    over(w, hlgg);
+    assert.deepEqual(keys(w), ["hlgg/555", "hlgg/100"]);
+    const first = panel();
+    over(w, d.body);
+    await sleepFor(50);
+    over(w, first.querySelector(".st-watch-row"));
+    await sleepFor(250);
+    assert.equal(panel(), first, "crossing into the panel keeps it");
+    over(w, vt);
+    assert.deepEqual(keys(w), ["vt/77"], "another board, also as TS marks it");
+    await sleepFor(40);
+    assert.deepEqual(w.__fetched.filter(u => /vt/.test(u)), ["/vt/res/77.json"]);
+    over(w, d.body);
+    await sleepFor(250);
+    assert.equal(panel(), null);
+    d.getElementById("st-watch-btn").click();
+    over(w, vt);
+    over(w, d.body);
+    await sleepFor(250);
+    assert.equal(keys(w).length, 3, "opened from the button, hovering changes nothing");
+});
+
+test("Watched panel: Purge 404s in a board's panel takes only that board's", async () => {
+    const now = Date.now(), watch = JSON.stringify({ hlgg: { threads: { "9": now }, slugs: {} }, vt: { threads: { "8": now }, slugs: {} } });
+    const w = await load({ setup: w => { watchSetup(watch)(w); threadApi({})(w); } });
+    await sleepFor(30);
+    const d = w.document;
+    d.getElementById("st-watch-btn").click(); // finds both gone
+    await sleepFor(40);
+    d.getElementById("st-watch-btn").click();
+    over(w, boardLink(w, "vt"));
+    const purge = d.querySelector("#st-watch-panel .st-watch-purge");
+    assert.equal(purge.textContent, "Purge 404s (1)");
+    purge.click();
+    const left = JSON.parse(w.localStorage.getItem("watch_js"));
+    assert.deepEqual([Object.keys(left.hlgg.threads), Object.keys(left.vt.threads)], [["9"], []]);
+});
+
+test("Watched panel: dragged by its title bar it stays, lists every board and keeps in the window", async () => {
+    const w = await load({ setup: watchSetup(WATCH) });
+    await sleepFor(30);
+    const d = w.document;
+    over(w, boardLink(w, "hlgg"));
+    const panel = d.getElementById("st-watch-panel"), head = panel.querySelector(".st-watch-head");
+    const point = (type, x, y, target) => {
+        const e = new w.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+        (target || head).dispatchEvent(e);
+    };
+    point("pointerdown", 5, 5, head.querySelector(".st-watch-refresh"));
+    point("pointermove", 100, 100);
+    assert.equal(panel._mode, "hover", "a button is no handle");
+    point("pointerdown", 5, 5);
+    point("pointermove", 105, 85);
+    assert.deepEqual([panel.style.left, panel.style.top, panel.style.right], ["100px", "80px", "auto"]);
+    assert.equal(keys(w).length, 3);
+    assert.ok(head.isConnected);
+    point("pointermove", -500, 99999);
+    assert.deepEqual([panel.style.left, panel.style.top], ["0px", w.innerHeight + "px"]);
+    point("pointerup", 0, 0);
+    point("pointermove", 300, 300);
+    assert.equal(panel.style.left, "0px", "released");
+    d.body.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+    over(w, d.body);
+    await sleepFor(250);
+    assert.ok(panel.isConnected, "stays through clicks and the mouse leaving");
+    panel.querySelector(".st-watch-close").click();
+    assert.ok(!panel.isConnected);
+});
+
+test("Watched panel: refresh checks again at once", async () => {
+    const w = await load({ setup: w => { watchSetup(WATCH)(w); threadApi({})(w); } });
+    await sleepFor(30);
+    const d = w.document;
+    d.getElementById("st-watch-btn").click();
+    const refresh = d.querySelector("#st-watch-panel .st-watch-refresh");
+    assert.ok(refresh.classList.contains("fa-spin"), "checking");
+    await sleepFor(40);
+    assert.equal(w.__fetched.length, 3);
+    assert.ok(!refresh.classList.contains("fa-spin"));
+    refresh.click();
+    await sleepFor(40);
+    assert.equal(w.__fetched.length, 6);
+});
+
+/* Holotower TS 3.0 keeps the watch list in its own "Thread Settings"
+   (watchedThreads), empties watch_js on load and has its own panel */
+function tsWatch(entries, extra) {
+    return JSON.stringify(Object.assign({ threadWatcher: true, headerFixed: true, watchedThreads: entries }, extra || {}));
+}
+const TS_WATCH = {
+    "hlgg/100": { board: "hlgg", id: "100", readAt: 1000, title: "/hlgg/ - 100", unread: 0, you: 0 },
+    "hlgg/555": { board: "hlgg", id: "555", readAt: 3000, title: "/hlgg/ - Fubuki general", unread: 4, you: 1 },
+    "vt/77": { board: "vt", id: "77", readAt: 2000, title: "/vt/ - 77", unread: 0, you: 0, dead: true },
+    "vt/78": { board: "vt", id: "78", readAt: 2000, title: "/vt/ - 78", unread: 0, you: 0, dead: true }
+};
+// TS writes under this lock; jsdom has no Web Locks
+function locks(w) {
+    w.__locks = [];
+    Object.defineProperty(w.navigator, "locks", { configurable: true, value: {
+        request: (name, cb) => { w.__locks.push(name); return Promise.resolve().then(() => cb({ name })); }
+    } });
+}
+function tsSetup(entries, extra) {
+    return w => {
+        locks(w);
+        w.localStorage.setItem("Thread Settings", tsWatch(entries, extra));
+        w.localStorage.setItem("watch_js", JSON.stringify({ hlgg: {}, vt: {} }));
+        threadApi({})(w);
+        // The harness has no layout or tab: count as the visible one
+        Object.defineProperty(w.document, "hidden", { configurable: true, value: false });
+    };
+}
+// TS's own (hidden) panel; it renders on its own event
+function tsPanel(w) {
+    const d = w.document, panel = d.createElement("section");
+    panel.id = "ts-watcher";
+    panel.innerHTML = '<div class="ts-watcher-head"><a href="#" data-watch="refresh"></a></div>';
+    panel.querySelector("a").onclick = e => { e.preventDefault(); w.__tsRefreshed = (w.__tsRefreshed || 0) + 1; };
+    d.body.appendChild(panel);
+    const render = () => { w.__renders = (w.__renders || 0) + 1; d.dispatchEvent(new w.Event("ts-watch-change")); };
+    d.addEventListener("ts-last-read-change", render);
+    render();
+    return panel;
+}
+const tsKeys = w => Object.keys(JSON.parse(w.localStorage.getItem("Thread Settings")).watchedThreads);
+const notices = w => [...w.document.querySelectorAll(".styletower-notification-text")].map(n => n.textContent).filter(t => /404'd/.test(t));
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+const row = (w, k) => w.document.querySelector("#st-watch-panel .st-watch-row[data-key='" + k + "']");
+const count = (w, cls) => w.document.querySelector("#st-watch-btn .st-watch-" + (cls || "count")).textContent;
+
+test("TS 3.0 watcher: the panel lists TS's threads with TS's counts", async () => {
+    const now = Date.now();
+    // Every post is newer than readAt, which TS leaves alone as you read
+    const api = {
+        "hlgg/100": { posts: [{ no: 100, time: sec(now - 7200e3), com: "Pekora" }, { no: 101, time: sec(now - 300e3) }] },
+        "hlgg/555": { posts: [{ no: 555, time: sec(now - 7200e3), sub: "Fubuki general" }, { no: 556, time: sec(now - 600e3) }] }
+    };
+    const w = await load({ setup: w => { tsSetup(TS_WATCH, { lastReadPosts: { vt: { "77": { postId: "88" } } } })(w); threadApi(api)(w); } });
+    await wait(30);
+    const d = w.document, btn = d.getElementById("st-watch-btn");
+    assert.equal(count(w), "4");
+    assert.equal(count(w, "new"), "+4", "TS's unread, before any check");
+    assert.ok(btn.classList.contains("st-watch-you"), "TS counted a reply to you");
+    btn.click();
+    assert.ok(row(w, "vt/77").classList.contains("st-watch-dead"));
+    assert.equal(row(w, "hlgg/555").querySelector(".st-watch-title").textContent, "Fubuki general", "without TS's board prefix");
+    assert.doesNotMatch(row(w, "hlgg/555").textContent, /undefined|NaN/, "before the reply count is known");
+    await wait(60);
+    assert.equal(row(w, "hlgg/555").querySelector(".st-watch-new-count").textContent, "4 new");
+    assert.ok(row(w, "hlgg/555").classList.contains("st-watch-you"));
+    assert.equal(row(w, "hlgg/100").querySelector(".st-watch-new-count"), null, "read in TS, so nothing new");
+    assert.match(row(w, "hlgg/100").querySelector(".st-watch-meta").textContent, /^1 reply · 5m ago$/);
+    assert.equal(row(w, "vt/77").querySelector(".st-watch-link").getAttribute("href"), "https://archive.holotower.org/vt/thread/77#p88");
+});
+
+test("TS 3.0 watcher: the button follows TS's changes in this tab and in others", async () => {
+    const w = await load({ setup: tsSetup(TS_WATCH) });
+    await wait(30);
+    w.localStorage.setItem("Thread Settings", tsWatch({ "hlgg/100": TS_WATCH["hlgg/100"] }));
+    w.document.dispatchEvent(new w.Event("ts-watch-change"));
+    assert.equal(count(w), "1");
+    w.localStorage.setItem("Thread Settings", tsWatch({}));
+    w.dispatchEvent(new w.StorageEvent("storage", { key: "Thread Settings" }));
+    assert.equal(count(w), "");
+});
+
+test("TS 3.0 watcher: removing a thread and Purge 404s edit TS's list under its lock", async () => {
+    for (const withLocks of [true, false]) {
+        const w = await load({ setup: w => {
+            tsSetup(TS_WATCH, { lastPosts: { hlgg: { "1": 2 } } })(w);
+            if (!withLocks) Object.defineProperty(w.navigator, "locks", { configurable: true, value: undefined });
+            threadApi({ "hlgg/100": { posts: [{ no: 100, time: 1 }] }, "hlgg/555": { posts: [{ no: 555, time: 1 }] } })(w);
+        } });
+        await wait(30);
+        tsPanel(w);
+        const d = w.document;
+        d.getElementById("st-watch-btn").click();
+        await wait(40);
+        assert.equal(tsKeys(w).length, 4, "Auto-Purge off: nothing goes by itself");
+        const before = w.__renders;
+        const purge = d.querySelector("#st-watch-panel .st-watch-purge");
+        assert.equal(purge.textContent, "Purge 404s (2)");
+        purge.click();
+        await wait(30);
+        assert.deepEqual(tsKeys(w), ["hlgg/100", "hlgg/555"]);
+        assert.equal(w.__renders, before + 1, "TS re-renders once");
+        assert.deepEqual(notices(w), [], "no notice for a click");
+        assert.equal(d.querySelector("#st-watch-panel .st-watch-purge"), null);
+        d.querySelector("#st-watch-panel .st-watch-remove[data-id='555']").click();
+        await wait(30);
+        assert.deepEqual(tsKeys(w), ["hlgg/100"]);
+        assert.equal(d.querySelectorAll("#st-watch-panel .st-watch-row").length, 1);
+        assert.equal(count(w), "1");
+        const s = JSON.parse(w.localStorage.getItem("Thread Settings"));
+        assert.deepEqual(s.lastPosts, { hlgg: { "1": 2 } }, "TS's other settings untouched");
+        assert.deepEqual(w.__locks, withLocks ? ["ts-watcher-state", "ts-watcher-state"] : []);
+    }
+});
+
+test("TS 3.0 watcher: the current thread goes from both lists through TS's link", async () => {
+    const w = await load({ setup: w => {
+        tsSetup({ "hlgg/100": TS_WATCH["hlgg/100"] })(w);
+        w.localStorage.setItem("watch_js", JSON.stringify({ hlgg: { threads: { "100": 1 }, slugs: {} } }));
+    } });
+    await wait(30);
+    const d = w.document, box = d.createElement("div");
+    box.id = "watch-thread";
+    box.innerHTML = '<a href="javascript:void(0)" data-ts-watch="true">Stop watching this thread</a>';
+    box.firstChild.addEventListener("click", e => {
+        e.preventDefault();
+        w.localStorage.setItem("Thread Settings", tsWatch({}));
+    });
+    d.body.prepend(box);
+    assert.equal(count(w), "1", "listed once");
+    w.__ST.$SS.unwatchThread("hlgg", "100");
+    assert.equal(w.__ST.$SS.watchedThreads().length, 0);
+});
+
+test("TS 3.0 watcher: a list TS left behind goes back to the site", async () => {
+    for (const present of [false, true]) {
+        const entries = { "hlgg/555": Object.assign({ updatedAt: 9000 }, TS_WATCH["hlgg/555"]) };
+        const w = await load({ setup: tsSetup(entries) });
+        await wait(30);
+        const { $SS } = w.__ST;
+        if (present) tsPanel(w);
+        $SS.TS_GONE_CHECK = 10;
+        Object.defineProperty(w.document, "hidden", { configurable: true, value: true });
+        $SS.initTSReclaim();
+        await wait(60);
+        assert.equal(tsKeys(w).length, 1, "not judged from a hidden tab");
+        Object.defineProperty(w.document, "hidden", { configurable: true, value: false });
+        await wait(80);
+        assert.equal(tsKeys(w).length, present ? 1 : 0);
+        const site = JSON.parse(w.localStorage.getItem("watch_js"));
+        if (present) assert.deepEqual(site.hlgg, {});
+        else assert.deepEqual(site.hlgg, { threads: { "555": 9000 }, slugs: { "555": "/hlgg/res/555.html" } }, "counting on from TS's last check");
+        assert.equal(count(w), "1");
+    }
+});
+
+test("TS 3.0 watcher: Auto-Purge removes what TS finds gone, with one notice and no requests", async () => {
+    for (const mode of [2, 3]) {
+        const w = await load({ storage: { "Auto-Purge 404 Threads": mode }, setup: tsSetup(TS_WATCH) });
+        await wait(30);
+        tsPanel(w);
+        await wait(40);
+        assert.deepEqual(tsKeys(w), ["hlgg/100", "hlgg/555"]);
+        assert.equal(notices(w).length, 1);
+        assert.match(notices(w)[0], /Removed 2 404'd threads/);
+        assert.equal(w.__ST.$SS.watchBackgroundTick(), false);
+        assert.deepEqual(w.__fetched, [], "TS does the checking");
+    }
+});
+
+test("TS 3.0 watcher: Auto-Purge keeps this page's thread and waits for a visible tab", async () => {
+    const dead = { "hlgg/100": Object.assign({}, TS_WATCH["hlgg/100"], { dead: true }), "vt/77": TS_WATCH["vt/77"] };
+    const w = await load({ storage: { "Auto-Purge 404 Threads": 2 }, setup: tsSetup(dead) });
+    await wait(30);
+    const d = w.document;
+    Object.defineProperty(d, "hidden", { configurable: true, value: true });
+    tsPanel(w);
+    await wait(30);
+    assert.equal(tsKeys(w).length, 2, "hidden: left alone");
+    Object.defineProperty(d, "hidden", { configurable: true, value: false });
+    d.dispatchEvent(new w.Event("visibilitychange"));
+    await wait(30);
+    assert.deepEqual(tsKeys(w), ["hlgg/100"]);
+    w.__ST.$SS.purgeDeadWatched(false);
+    await wait(30);
+    assert.deepEqual(tsKeys(w), [], "the button takes it too");
+});
+
+test("TS 3.0 watcher: a full storage does not purge in a loop", async () => {
+    const w = await load({ storage: { "Auto-Purge 404 Threads": 2 }, setup: tsSetup(TS_WATCH) });
+    await wait(30);
+    const set = w.Storage.prototype.setItem;
+    w.Storage.prototype.setItem = function (k, v) { if (k === "Thread Settings") throw new Error("quota"); return set.call(this, k, v); };
+    tsPanel(w);
+    await wait(60);
+    assert.equal(w.__renders, 1);
+    assert.deepEqual(notices(w), []);
+});
+
+test("TS 3.0 watcher: malformed entries and settings are ignored", async () => {
+    const w = await load({ setup: tsSetup({ "hlgg/1": null, "hlgg/2": { board: "vt", id: "2", dead: true }, "x\"/3": { board: "x\"", id: "3", dead: true }, "hlgg/x": { board: "hlgg", id: "x", dead: true } }) });
+    await wait(30);
+    const { $SS } = w.__ST;
+    assert.equal($SS.watchedThreads().length, 0);
+    w.localStorage.setItem("Thread Settings", "{broken");
+    assert.equal(Object.keys($SS.tsWatched()).length, 0);
+});
+
+test("TS 3.0 watcher: Watch Thread on Reply uses TS's link, once", async () => {
+    const w = await load({ storage: { "Watch Thread on Reply": true }, setup: tsSetup({}) });
+    await wait(30);
+    const d = w.document, { $SS } = w.__ST;
+    const box = d.createElement("div");
+    box.id = "watch-thread";
+    box.innerHTML = '<a href="javascript:void(0)" data-ts-watch="true">Watch this thread</a>';
+    let clicks = 0;
+    box.firstChild.addEventListener("click", e => {
+        e.preventDefault();
+        clicks++;
+        box.firstChild.textContent = "Stop watching this thread";
+    });
+    d.body.prepend(box);
+    $SS.watchThread();
+    $SS.watchThread();
+    assert.equal(clicks, 1, "a second reply does not unwatch");
+    assert.deepEqual(JSON.parse(w.localStorage.getItem("watch_js")), { hlgg: {}, vt: {} });
+});
+
+test("TS 3.0 watcher: exports still carry the watch list, in the site's format", async () => {
+    const w = await load({ setup: tsSetup(TS_WATCH) });
+    const out = JSON.parse(w.__ST.$SS.siteSetting("watch_js"));
+    assert.deepEqual(out.hlgg.threads, { "100": 1000, "555": 3000 });
+    assert.equal(out.hlgg.slugs["555"], "/hlgg/res/555.html");
+    assert.deepEqual(out.vt.threads, { "77": 2000, "78": 2000 });
+    const plain = await load({ setup: watchSetup(WATCH) });
+    assert.equal(plain.__ST.$SS.siteSetting("watch_js"), WATCH, "without TS's list, the raw string");
+});
+
+test("TS 3.0 watcher: refresh has TS check too, without closing the panel", async () => {
+    const w = await load({ setup: tsSetup(TS_WATCH) });
+    await wait(30);
+    tsPanel(w);
+    const d = w.document;
+    d.getElementById("st-watch-btn").click();
+    d.querySelector("#st-watch-panel .st-watch-refresh").click();
+    assert.equal(w.__tsRefreshed, 1);
+    assert.ok(d.getElementById("st-watch-panel"));
 });

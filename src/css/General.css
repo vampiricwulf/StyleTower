@@ -214,54 +214,13 @@ input[type=checkbox]:checked::before {
 .boardlist a {
   margin-left: 2px;
 }
-/* Thread watcher (site watch.js): hovering a board link in the header
-   builds div.boardlist.top.cb-menu.watch-menu inside it. Its own styling
-   was in the site stylesheet we disable, so it sat static in the header's
-   text flow with the header's background and padding (it carries the
-   .boardlist class); drop it down under the header as a themed panel */
-:root .boardlist.cb-menu.watch-menu,
-:root.header-gradient .boardlist.cb-menu.watch-menu {
-  position: absolute !important;
-  /* watch.js removes the menu when the mouse leaves the board link; the
-     menu is inside that link, so a transparent band reaching up over the
-     header's bottom edge lets the mouse travel down into it */
-  top: calc(100% - 8px) !important;
-  border-top: 8px solid transparent !important;
-  background-clip: padding-box !important;
-  z-index: 40;
-  display: block;
-  min-width: 180px;
-  max-width: 360px;
-  max-height: 60vh;
-  overflow-y: auto;
-  padding: 4px 0 !important;
-  background: rgb(var(--sc-mainColor-rgb)) !important;
-  text-align: left;
-  white-space: nowrap;
-  font-style: normal;
-  cursor: default;
-}
-.boardlist .watch-menu a.cb-menuitem {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin: 0 !important;
-  padding: 3px 10px;
-}
-.boardlist .watch-menu a.cb-menuitem:hover {
-  background: rgba(var(--sc-hoverColor-rgb), .15);
-}
-.boardlist .watch-menu .watch-remove {
-  opacity: .7;
-}
-.boardlist .watch-menu .watch-remove:hover {
-  opacity: 1;
-}
-.boardlist .watch-menu:empty::before {
-  content: 'No watched threads';
-  display: block;
-  padding: 3px 10px;
-  opacity: .7;
+/* The Watched panel (openWatchPanel) stands in for the menu the site's
+   watch.js builds in a hovered board link and for Holotower TS's Thread
+   Watcher panel, so there is one watcher with or without TS. The home page
+   has no Watched panel */
+.boardlist .watch-menu,
+body:not(.homepage-standard-mode) #ts-watcher {
+  display: none !important;
 }
 /* Watched Threads button (initWatchButton): beside TS's header icons */
 #st-watch-btn {
@@ -287,14 +246,15 @@ input[type=checkbox]:checked::before {
   font-weight: bold;
   color: var(--sc-linkColor);
 }
-/* Its panel: under the button, themed like the site's watch menu */
+/* Its panel: under the button or a hovered board link, or where it was dragged */
 #st-watch-panel {
   position: fixed;
   z-index: 120;
   min-width: 220px;
   max-width: min(360px, calc(100vw - 8px));
   max-height: 60vh;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
   padding: 4px 0;
   background: rgb(var(--sc-mainColor-rgb));
   border: 1px solid var(--sc-inputbColor);
@@ -314,6 +274,25 @@ input[type=checkbox]:checked::before {
   font-weight: bold;
   border-bottom: 1px solid color-mix(in srgb, var(--sc-textColor) 15%, transparent);
   margin-bottom: 4px;
+  flex: none;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+}
+#st-watch-panel .st-watch-name {
+  flex: 1;
+}
+#st-watch-panel .st-watch-refresh,
+#st-watch-panel .st-watch-close {
+  opacity: .6;
+  text-decoration: none !important;
+}
+#st-watch-panel .st-watch-refresh:hover,
+#st-watch-panel .st-watch-close:hover {
+  opacity: 1;
+}
+#st-watch-panel .st-watch-list {
+  overflow-y: auto;
 }
 #st-watch-panel .st-watch-empty {
   padding: 4px 10px;
@@ -369,6 +348,15 @@ input[type=checkbox]:checked::before {
   font-weight: bold;
   color: rgb(var(--sc-mainColor-rgb));
   background: var(--sc-linkColor);
+}
+/* Among them replies to (You): red */
+#st-watch-btn.st-watch-you .st-watch-new:not(:empty),
+#st-watch-panel .st-watch-you .st-watch-link {
+  color: red !important;
+}
+#st-watch-panel .st-watch-you .st-watch-new-count {
+  color: #fff;
+  background: #d00;
 }
 #st-watch-panel .st-watch-purge {
   font-weight: normal;

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Holotower TS
 // @namespace    Holotower-TS
-// @version      2.9
+// @version      3.0
 // @author       Anonymous
 // @license      MIT
 // @description  Adds various features to Holotower
@@ -16,7 +16,6 @@
 // @downloadURL https://update.greasyfork.org/scripts/560097/Holotower%20TS.user.js
 // @updateURL https://update.greasyfork.org/scripts/560097/Holotower%20TS.meta.js
 // ==/UserScript==
-
 
 (function() {
   'use strict';
@@ -35,7 +34,45 @@
     if (oldBorderStyle && settings.youBorderStyle === undefined) settings.youBorderStyle = oldBorderStyle;
     localStorage.removeItem('youBorderStyle');
     delete settings.appendQuotesWarning;
+    const nativeWatch = JSON.parse(localStorage.getItem('watch_js') || localStorage.getItem('watch') || '{}');
+    if (settings.threadWatcher !== false) {
+      settings.watchedThreads = settings.watchedThreads || {};
+      for (const board of Object.keys(nativeWatch)) {
+        if (!/^[\w-]+$/.test(board)) continue;
+        const config = nativeWatch[board];
+        for (const id of Object.keys(config?.threads || {})) {
+          if (!/^\d+$/.test(id) || !config.threads[id]) continue;
+          const key = `${board}/${id}`;
+          if (!Object.hasOwn(settings.watchedThreads, key)) {
+            settings.watchedThreads[key] = {
+              board, id, readAt: Number(config.threads[id]) || Date.now(),
+              title: `/${board}/ - ${id}`, unread: 0, you: 0
+            };
+          }
+        }
+        if (config && typeof config === 'object') {
+          delete config.threads;
+          delete config.slugs;
+        }
+      }
+    } else if (settings.watchedThreads) {
+      for (const entry of Object.values(settings.watchedThreads)) {
+        if (!entry || !/^[\w-]+$/.test(entry.board) || !/^\d+$/.test(entry.id)) continue;
+        const config = nativeWatch[entry.board] || (nativeWatch[entry.board] = {});
+        config.threads = config.threads || {};
+        config.slugs = config.slugs || {};
+        config.threads[entry.id] = entry.readAt || Date.now();
+        config.slugs[entry.id] = watchedThreadUrl({ ...entry, dead: false });
+      }
+      localStorage.setItem('watch_js', JSON.stringify(nativeWatch));
+      localStorage.removeItem('watch');
+      delete settings.watchedThreads;
+    }
     localStorage.setItem("Thread Settings", JSON.stringify(settings));
+    if (settings.threadWatcher !== false) {
+      localStorage.setItem('watch_js', JSON.stringify(nativeWatch));
+      localStorage.removeItem('watch');
+    }
   } catch (e) {}
 
   const showDeletedCounter = settings.showDeletedCounter ?? true;
@@ -112,6 +149,7 @@
   const kbPostOutbox = settings.kbPostOutbox || { ctrl: false, alt: true, shift: false, key: "n" };
   const enableGallery = settings.enableGallery ?? true;
   const kbGallery = settings.kbGallery || { ctrl: false, alt: false, shift: false, key: "g" };
+  const threadWatcher = settings.threadWatcher ?? true;
 
   const FAVICON_URL = window.location.hostname === 'boards.holotower.org'
   ? 'https://boards.holotower.org/favicon.gif'
@@ -316,6 +354,9 @@
         if (lastReadObserver) lastReadObserver.observe(post);
       }
     }
+    const saved = JSON.parse(localStorage.getItem('Thread Settings') || '{}').lastReadPosts?.[currentBoard]?.[currentThreadId];
+    syncReadPosts(saved);
+    if (lastReadPostId && lastReadPlacement) scheduleLastReadSave();
     updateUnreadTitle();
   }
 
@@ -386,24 +427,84 @@
   function scheduleLastReadSave() {
     if (saveReadDebounce) return;
 
-    saveReadDebounce = setTimeout(() => {
+    saveReadDebounce = setTimeout(async () => {
       saveReadDebounce = null;
-      const latest = JSON.parse(localStorage.getItem("Thread Settings")) || {};
-      if (!latest.lastReadPosts) latest.lastReadPosts = {};
-      if (!latest.lastReadPosts[currentBoard]) latest.lastReadPosts[currentBoard] = {};
-
-      const existing = latest.lastReadPosts[currentBoard][currentThreadId];
-      let existingPlacement = 0;
-      if (existing?.postId) {
-        existingPlacement = postPlacementMap.get(existing.postId) || 0;
-      }
-      if (lastReadPlacement > existingPlacement) {
-        latest.lastReadPosts[currentBoard][currentThreadId] = {
-          postId: lastReadPostId
-        };
-        localStorage.setItem("Thread Settings", JSON.stringify(latest));
-      }
+      if (!lastReadPostId || !lastReadPlacement) return;
+      await updateWatcherSettings(latest => {
+        if (!latest.lastReadPosts) latest.lastReadPosts = {};
+        if (!latest.lastReadPosts[currentBoard]) latest.lastReadPosts[currentBoard] = {};
+        const existing = latest.lastReadPosts[currentBoard][currentThreadId];
+        const merged = mergeLastRead(existing, {
+          postId: lastReadPostId,
+          loadedIds: Array.from(postPlacementMap.keys()),
+          unreadIds: Array.from(unreadSet)
+        });
+        if (JSON.stringify(existing) === JSON.stringify(merged)) return false;
+        latest.lastReadPosts[currentBoard][currentThreadId] = merged;
+        const watched = latest.watchedThreads?.[currentBoard + '/' + currentThreadId];
+        if (!syncWatchedReadCounts(watched, merged)) queueWatcherRecount(watched);
+      });
+      syncReadPosts(JSON.parse(localStorage.getItem('Thread Settings') || '{}').lastReadPosts?.[currentBoard]?.[currentThreadId]);
+      updateUnreadTitle();
+      document.dispatchEvent(new Event('ts-last-read-change'));
     }, 750);
+  }
+
+  function syncWatchedReadCounts(entry, readState) {
+    if (!entry || entry.dead || entry.recount || !Array.isArray(readState?.loadedIds) || !Array.isArray(readState.unreadIds)) return false;
+    const thread = document.getElementById(`thread_${currentThreadId}`);
+    if (!thread || /\/res\/\d+\+\d+\.html/.test(location.pathname) || thread.querySelector('.omitted')) return false;
+    if (entry.lastId) {
+      const lastId = String(entry.lastId);
+      if (lastId !== String(currentThreadId) && (!postPlacementMap.has(lastId) || !readState.loadedIds.includes(lastId))) return false;
+      const lastPost = document.getElementById(`${lastId === String(currentThreadId) ? 'op' : 'reply'}_${lastId}`);
+      if (!lastPost || !thread.contains(lastPost) || lastPost.closest('.inline-cloned-post, .inline-quote-container, .post-hover') || lastPost.classList.contains('deleted-post')) return false;
+    }
+
+    let unread = 0;
+    let you = 0;
+    for (let i = 0; i < readState.unreadIds.length; i++) {
+      const id = String(readState.unreadIds[i]);
+      if (!postPlacementMap.has(id) || ownPostIds.has(id)) continue;
+      const post = document.getElementById(`reply_${id}`);
+      if (!post || !thread.contains(post) || post.closest('.inline-cloned-post, .inline-quote-container, .post-hover') || post.classList.contains('hidden-post') || post.classList.contains('deleted-post')) continue;
+      unread++;
+      if (youPostIds.has(id)) you++;
+    }
+    entry.unread = unread;
+    entry.you = you;
+    entry.updatedAt = Date.now();
+    return true;
+  }
+
+  function mergeLastRead(existing, incoming) {
+    if (!existing?.postId) return incoming;
+    const incomingIds = incoming.loadedIds || [];
+    const existingPlace = incomingIds.indexOf(String(existing.postId));
+    const incomingPlace = incomingIds.indexOf(String(incoming.postId));
+    const postId = existingPlace >= 0
+      ? (incomingPlace >= existingPlace ? incoming.postId : existing.postId)
+      : (Number(incoming.postId) > Number(existing.postId) ? incoming.postId : existing.postId);
+    const loadedIds = Array.from(new Set([...(existing.loadedIds || []), ...incomingIds]));
+    const read = new Set();
+    for (const state of [existing, incoming]) {
+      if (Array.isArray(state.loadedIds)) {
+        const unread = new Set(state.unreadIds || []);
+        for (const id of state.loadedIds) if (!unread.has(id)) read.add(id);
+      } else {
+        for (const id of loadedIds) if (Number(id) <= Number(state.postId)) read.add(id);
+      }
+    }
+    return { postId, loadedIds, unreadIds: loadedIds.filter(id => !read.has(id)) };
+  }
+
+  function syncReadPosts(entry) {
+    if (!entry?.postId) return;
+    const loaded = new Set(entry.loadedIds || []);
+    const unread = new Set(entry.unreadIds || []);
+    for (const id of unreadSet) {
+      if (loaded.has(id) ? !unread.has(id) : !entry.loadedIds && Number(id) <= Number(entry.postId)) unreadSet.delete(id);
+    }
   }
 
   function updateUnreadTitle() {
@@ -772,14 +873,25 @@
 
     document.addEventListener('change', (e) => {
       const input = e.target;
-      if (input.tagName !== 'INPUT' || input.type !== 'file') return;
+      if (input?.tagName !== 'INPUT' || input.type !== 'file') return;
       if (input.id === 'mbFileInput') return;
       if (outboxRestoringFile) return;
+
+      if (postOutbox && !outboxLocked && input.files?.length > 1) {
+        const form = input.form || input.closest('form');
+        if (form) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          addFilesToOutbox(Array.from(input.files), getOutboxPanel(form));
+          return;
+        }
+      }
 
       const file = input.files?.[0];
       if (!file) return;
 
       (async () => {
+        if (outboxRestoringFile) return;
         syncDraftFile();
         const conversionPostId = captureDraftId(file, input);
         const converted = await checkImageConversion(file, input);
@@ -814,12 +926,14 @@
             (async () => {
               if (outboxRestoringFile) return;
               const wasClipboard = isClipboardFile(file);
-              const conversionPostId = captureDraftId(file, node);
+              const qrThumb = document.querySelector('#quick-reply .file-thumbs .tmb-container');
+              const source = qrThumb && $(qrThumb).data('file-ref') === file ? qrThumb : node;
+              const conversionPostId = captureDraftId(file, source);
 
-              const converted = await checkImageConversion(file, node);
+              const converted = await checkImageConversion(file, source);
               if (converted === file) { syncDraftFile(); return; }
-              if (outboxRestoringFile) return;
               replaceConvertedFile(file, converted, conversionPostId);
+              if (outboxRestoringFile) return;
 
               if (!node.isConnected) {
                 if (!syncConvertedFile(file, converted, conversionPostId)) {
@@ -849,17 +963,25 @@
 
     if (thumbs && !checkMobile()) {
       document.addEventListener('drop', (e) => {
-        if (!thumbs.querySelector('.tmb-container')) return;
         const outboxList = e.target?.closest?.('#outbox-list, #mb-outbox-list');
         if (outboxDragSession && outboxList === outboxDragSession.list) return;
-        if (!e.target.closest || !e.target.closest('.dropzone')) {
+        if (!e.target.closest) return;
+        const dropzone = e.target.closest('.dropzone');
+        const droppedFiles = Array.from(e.dataTransfer?.files || []);
+        if (postOutbox && !outboxLocked && dropzone && droppedFiles.length > 1) {
+          e.stopImmediatePropagation();
+          e.preventDefault();
+          addFilesToOutbox(droppedFiles, getOutboxPanel(dropzone.closest('form')));
+          return;
+        }
+        if (!thumbs.querySelector('.tmb-container')) return;
+        if (!dropzone) {
           e.stopImmediatePropagation();
           e.preventDefault();
           return;
         }
-        const droppedFiles = Array.from(e.dataTransfer?.files || []);
         if (!droppedFiles.some((file) => /^image\//i.test(file.type) || /^video\//i.test(file.type))) return;
-        const removeBtn = thumbs.querySelector('.remove-btn');
+        const removeBtn = dropzone.querySelector('.file-thumbs .remove-btn');
         if (removeBtn) removeBtn.click();
       }, true);
 
@@ -868,11 +990,19 @@
         fileInput.type = 'file';
         fileInput.multiple = true;
         fileInput.addEventListener('change', () => {
-          if (fileInput.files.length === 0) return;
-          const removeBtn = thumbs.querySelector('.remove-btn');
-          if (removeBtn) removeBtn.click();
-          for (let i = 0; i < fileInput.files.length; i++) {
-            simDragDrop(dropzone, fileInput.files[i]);
+          const files = Array.from(fileInput.files || []);
+          if (files.length === 0) {
+            fileInput.remove();
+            return;
+          }
+          if (postOutbox && !outboxLocked && files.length > 1) {
+            addFilesToOutbox(files, getOutboxPanel(dropzone.closest('form')));
+          } else {
+            const removeBtn = dropzone.querySelector('.file-thumbs .remove-btn');
+            if (removeBtn) removeBtn.click();
+            for (let i = 0; i < files.length; i++) {
+              simDragDrop(dropzone, files[i]);
+            }
           }
           fileInput.remove();
         });
@@ -880,20 +1010,20 @@
       }
 
       document.addEventListener('click', (e) => {
-        if (!thumbs.querySelector('.tmb-container')) return;
         if (e.target.className !== 'file-hint') return;
         const dropzone = e.target.closest('.dropzone');
         if (!dropzone) return;
+        if ((!postOutbox || outboxLocked) && !dropzone.querySelector('.file-thumbs .tmb-container')) return;
         e.stopImmediatePropagation();
         e.preventDefault();
         handleFileSelect(dropzone);
       }, true);
 
       document.addEventListener('keypress', (e) => {
-        if (!thumbs.querySelector('.tmb-container')) return;
         if (e.which !== 13) return;
         const dropzone = e.target.closest('.dropzone');
         if (!dropzone) return;
+        if ((!postOutbox || outboxLocked) && !dropzone.querySelector('.file-thumbs .tmb-container')) return;
         e.stopImmediatePropagation();
         e.preventDefault();
         handleFileSelect(dropzone);
@@ -902,7 +1032,17 @@
 
     if (checkMobile()) {
       waitForElement('#mbFileInput', (mbFileInput) => {
-        mbFileInput.addEventListener('change', () => {
+        mbFileInput.addEventListener('change', (e) => {
+          if (postOutbox && !outboxLocked && !outboxRestoringFile && mbFileInput.files?.length > 1) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+            addFilesToOutbox(
+              Array.from(mbFileInput.files),
+              getOutboxPanel(mbFileInput.form || mbFileInput.closest('form'))
+            );
+            return;
+          }
+
           const file = mbFileInput.files?.[0];
           if (!file) return;
 
@@ -927,7 +1067,7 @@
             }
             syncDraftFile();
           })();
-        });
+        }, true);
       });
     }
   }
@@ -1748,7 +1888,7 @@
       div.boardlist:nth-child(1) {
         transition: all .1s .05s ease-in-out;
       }
-      .boardlist:nth-child(1) #watch-pinned {
+      .boardlist:nth-child(1) #watch-pinned:not(:has(a)) {
         display: none !important;
       }
       div.boardlist.fixed {
@@ -2024,6 +2164,7 @@
       }
       div.post.reply.hidden,
       .ts-oekaki-panel[hidden],
+      #ts-watcher[hidden],
       .outbox-comment:empty,
       body.outbox-locked .outbox-item.outbox-selected .outbox-remove {
         display: none;
@@ -2668,6 +2809,83 @@
           gap: 4px;
         }
       }
+      #ts-watcher {
+        position: fixed;
+        z-index: 1300;
+        width: 340px;
+        max-width: calc(100vw - 12px);
+        max-height: calc(100vh - 12px);
+        overflow: auto;
+        box-sizing: border-box;
+        padding: 8px;
+        border: var(--ts-post-border-color, 1px solid #cc9933);
+        background: var(--ts-post-bg-color, #ffea93);
+        background-image: var(--ts-post-bg-image, none);
+        color: var(--ts-post-text-color, #333);
+        box-shadow: 0 3px 12px #0005;
+      }
+      [data-ts-watch-board] {
+        font-style: italic;
+      }
+      .ts-watcher-head,
+      .ts-watcher-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .ts-watcher-head {
+        cursor: move;
+        touch-action: none;
+        margin-bottom: 6px;
+      }
+      .ts-watcher-head strong,
+      .ts-watcher-row > a:first-child {
+        flex: 1;
+        min-width: 0;
+      }
+      .ts-watcher-row > a:first-child {
+        display: flex;
+        gap: 4px;
+      }
+      .ts-watcher-title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .ts-watcher-row .ts-watch-count {
+        flex: 0 0 auto;
+        white-space: nowrap;
+      }
+      .boardlist [data-ts-watch-board]:hover > .ts-watch-count.hb-warning,
+      .boardlist [data-ts-watch-board]:focus-visible > .ts-watch-count.hb-warning {
+        color: #cc0000;
+      }
+      .ts-watcher-row {
+        padding: 4px 0;
+      }
+      #ts-watcher .ts-watcher-row.quoting-you > a:first-child {
+        color: red !important;
+      }
+      #ts-watcher .ts-watcher-row.quoting-you > a:first-child:hover,
+      #ts-watcher .ts-watcher-row.quoting-you > a:first-child:focus-visible {
+        color: #cc0000 !important;
+      }
+      .ts-watcher-row.current > a:first-child {
+        font-weight: bold;
+      }
+      .ts-watcher-row.dead-thread {
+        opacity: .45;
+      }
+      #ts-watcher a,
+      #ts-watcher a:hover,
+      #ts-watcher a:focus {
+        text-decoration: none !important;
+      }
+      #ts-watcher [data-watch] {
+        cursor: pointer;
+        padding: 3px;
+      }
     `;
 
     if (showSpoilerText) {
@@ -2771,10 +2989,10 @@
       `;
       if (persistentDecor) {
         css += `
-          .file a:has(> .post-image) {
+          .file a:has(> .post-image):not(:has(> .full-image)) {
             position: relative;
           }
-          .file a:has(> .post-image)::before {
+          .file a:has(> .post-image):not(:has(> .full-image))::before {
             content: "";
             position: absolute;
             width: 138px;
@@ -2788,6 +3006,8 @@
         `;
       }
     }
+
+    if (isNewYear && persistentEffect) fireworksEffect();
 
     style.textContent = css;
     document.head.appendChild(style);
@@ -3048,6 +3268,746 @@
       bottomCheckbox.addEventListener('change', () => onToggle(bottomCheckbox.checked));
       topCheckbox.addEventListener('change', () => onToggle(topCheckbox.checked));
     });
+  }
+
+  function readWatchedThreads(settings = JSON.parse(localStorage.getItem('Thread Settings') || '{}')) {
+    const stored = settings.watchedThreads || {};
+    const threads = {};
+    for (const key of Object.keys(stored)) {
+      const entry = stored[key];
+      if (!entry || !/^[\w-]+$/.test(entry.board) || !/^\d+$/.test(entry.id) || key !== `${entry.board}/${entry.id}`) continue;
+      threads[key] = entry;
+    }
+    return threads;
+  }
+
+  function updateWatcherSettings(update) {
+    const save = () => {
+      const latest = JSON.parse(localStorage.getItem('Thread Settings') || '{}');
+      if (update(latest) === false) return;
+      localStorage.setItem('Thread Settings', JSON.stringify(latest));
+    };
+    if (typeof navigator !== 'undefined' && navigator.locks) return navigator.locks.request('ts-watcher-state', async () => {
+      await new Promise(resolve => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve();
+        };
+        channel.port2.postMessage(null);
+      });
+      save();
+    });
+    return Promise.resolve(save());
+  }
+
+  function saveWatchedThread(key, update) {
+    return updateWatcherSettings(latest => {
+      const threads = latest.watchedThreads || {};
+      const current = threads[key];
+      if (typeof update === 'function' && !current) return false;
+      const entry = typeof update === 'function' ? update(current, latest) : update;
+      if (entry === undefined) return false;
+      if (entry) threads[key] = entry;
+      else delete threads[key];
+      latest.watchedThreads = threads;
+    });
+  }
+
+  function watchedThreadUrl(entry, stored = null) {
+    const board = entry.board;
+    const id = entry.id;
+    if (entry.dead) {
+      stored ||= JSON.parse(localStorage.getItem('Thread Settings') || '{}');
+      const lastRead = stored.rememberLastRead !== false
+        ? stored.lastReadPosts?.[board]?.[id]?.postId : entry.readId;
+      const hash = /^[1-9]\d*$/.test(String(lastRead)) ? `#p${lastRead}` : '';
+      return `https://archive.holotower.org/${board}/thread/${id}${hash}`;
+    }
+    return `/${board}/res/${id}.html`;
+  }
+
+  function queueWatcherRecount(entry) {
+    if (!entry || entry.dead || entry.recount) return false;
+    entry.recount = true;
+    entry.nextCheck = 0;
+    return true;
+  }
+
+  function watcherHasOwnedQuote(post, sourceBoard, sourceId, owned, fromHtml) {
+    if (!owned.size) return false;
+    const baseUrl = `${location.origin}/${sourceBoard}/res/${sourceId}.html`;
+    if (fromHtml) {
+      const links = post.element.querySelectorAll('.body a[href]');
+      for (let i = 0; i < links.length; i++) {
+        const target = getQuoteTarget(links[i], sourceBoard, baseUrl);
+        if (target && owned.get(target.board)?.has(target.id)) return true;
+      }
+      return false;
+    }
+    const anchors = /<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi;
+    let anchor;
+    while ((anchor = anchors.exec(post.com || ''))) {
+      const attributes = anchor[1];
+      const hrefMatch = attributes.match(/(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      if (!hrefMatch) continue;
+      const relMatch = attributes.match(/(?:^|\s)rel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const textContent = anchor[2].replace(/<[^>]*>/g, '').replace(/&gt;|&#0*62;|&#x0*3e;/gi, '>').replace(/&nbsp;/gi, ' ').trim();
+      const href = hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? '';
+      const rel = relMatch?.[1] ?? relMatch?.[2] ?? relMatch?.[3] ?? null;
+      const target = parseQuoteTarget(textContent, href, rel, sourceBoard, baseUrl);
+      if (target && owned.get(target.board)?.has(target.id)) return true;
+    }
+    return false;
+  }
+
+  function syncWatcherUnread(entry, owned, stored, posts, fromHtml = false) {
+    const useLastRead = stored.rememberLastRead ?? true;
+    const lastRead = stored.lastReadPosts?.[entry.board]?.[entry.id];
+    const loaded = new Set(lastRead?.loadedIds || []);
+    const unread = new Set(lastRead?.unreadIds || []);
+    let unreadCount = 0;
+    let youCount = 0;
+    for (let i = 0; i < posts.length; i++) {
+      const post = posts[i];
+      const postId = Number(post.no ?? post.id);
+      const id = String(postId);
+      if (useLastRead) {
+        if (id === String(entry.id)) continue;
+        if (loaded.has(id) ? !unread.has(id) : postId <= Number(lastRead?.postId || 0)) continue;
+      } else if (entry.readId ? postId <= entry.readId : Number(post.time) * 1000 <= entry.readAt) {
+        continue;
+      }
+      if (owned.get(entry.board)?.has(id)) continue;
+      unreadCount++;
+      if (watcherHasOwnedQuote(post, entry.board, entry.id, owned, fromHtml)) youCount++;
+    }
+    entry.unread = unreadCount;
+    entry.you = youCount;
+  }
+
+  function watcherBoardLinks(bar) {
+    const links = new Map();
+    for (const link of bar.querySelectorAll('a[href]')) {
+      try {
+        const url = new URL(link.getAttribute('href'), location.href);
+        const match = url.origin === location.origin && url.pathname.match(/^\/([\w-]+)\/(?:index\.html|catalog\.html)?$/);
+        if (!match) continue;
+        if (!links.has(match[1])) links.set(match[1], []);
+        links.get(match[1]).push(link);
+      } catch (e) {}
+    }
+    return links;
+  }
+
+  function watcherResponsePosts(html, id, response = null) {
+    const doc = response?.doc || new DOMParser().parseFromString(html, 'text/html');
+    const thread = doc.getElementById(`thread_${id}`);
+    const op = thread?.querySelector('.post.op');
+    if (!op) return null;
+    const posts = [];
+    const replies = response?.replies ?? thread.querySelectorAll('.post.reply');
+    for (let i = -1; i < replies.length; i++) {
+      const post = i < 0 ? op : replies[i];
+      if (!post || !thread.contains(post)) continue;
+      if (post.closest('.inline-cloned-post, .inline-quote-container, .post-hover')) continue;
+      const no = Number(post.id.replace(/^(op|reply)_/, ''));
+      let timestamp = post.querySelector('time[datetime]')?.getAttribute('datetime') || '';
+      timestamp = timestamp.replace(/(T\d{2}:\d{2}:\d{2})(\d+)(Z?)$/, '$1.$2$3');
+      if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp)) timestamp += 'Z';
+      const time = Date.parse(timestamp) / 1000;
+      if (!no || !Number.isFinite(time)) return null;
+      posts.push({ no, time, element: post });
+    }
+    if (!posts.length) return null;
+    const title = op.querySelector('.subject')?.textContent.trim() || '';
+    return { posts, partial: !!thread.querySelector('.omitted'), title };
+  }
+
+  function initializeThreadWatcher() {
+    if (!threadWatcher || document.getElementById('ts-watcher')) return;
+    initializeThemeColors();
+    const timingSettings = typeof script_settings === 'function' ? new script_settings('auto-reload') : null;
+    const maxDelay = 300000;
+    const timing = {
+      min: Math.min(maxDelay, Math.max(1000, Number(timingSettings?.get('min_delay_bottom', 5000)) || 5000)),
+      max: Math.min(maxDelay, Math.max(1000, Number(timingSettings?.get('max_delay', maxDelay)) || maxDelay)),
+      error: Math.min(maxDelay, Math.max(1000, Number(timingSettings?.get('error_delay', 30000)) || 30000))
+    };
+    timing.max = Math.max(timing.min, timing.max);
+    const missingResponse = Symbol('404');
+    let timer;
+    let timerAt = Infinity;
+    let polling = false;
+    let controller;
+    let suspended = false;
+    let ownSnapshot = localStorage.getItem('own_posts');
+    let pinned = false;
+    let closeTimer;
+    let watchLink;
+    let hadWatchedThreads = false;
+    const currentKey = currentThreadId ? `${currentBoard}/${currentThreadId}` : null;
+
+    const panel = document.createElement('section');
+    panel.id = 'ts-watcher';
+    panel.hidden = true;
+    panel.setAttribute('aria-label', 'Thread Watcher');
+    panel.innerHTML = `<div class="ts-watcher-head"><strong>Thread Watcher</strong><a href="#" class="fa fa-refresh" data-watch="refresh" title="Refresh" aria-label="Refresh"></a><a href="#" class="fa fa-times" data-watch="close" title="Close" aria-label="Close"></a></div><div class="ts-watcher-list"></div>`;
+    document.body.appendChild(panel);
+    const list = panel.querySelector('.ts-watcher-list');
+    const refreshIcon = panel.querySelector('[data-watch="refresh"]');
+    const manualRefresh = new Set();
+    let manualEnqueuing = false;
+    panel.addEventListener('click', e => { if (e.target.closest('[data-watch]')) e.preventDefault(); });
+    let hoverBoard = currentBoard;
+    let hoverAnchor;
+    const boundBoards = new WeakSet();
+    let boardObserver;
+
+    function renderRefreshState(threads) {
+      if (manualRefresh.size && !manualEnqueuing) {
+        if (!threads) threads = readWatchedThreads();
+        for (const key of manualRefresh) {
+          const entry = threads[key];
+          if (!entry || entry.dead || (entry.nextCheck ?? 0) > 0) manualRefresh.delete(key);
+        }
+      }
+      refreshIcon.classList.toggle('fa-spin', !!manualRefresh.size);
+      refreshIcon.setAttribute('aria-busy', String(!!manualRefresh.size));
+    }
+
+    function renderBoards(threads) {
+      const totals = new Map();
+      for (const entry of Object.values(threads)) {
+        const total = totals.get(entry.board) || { unread: 0, you: false };
+        total.unread += entry.unread || 0;
+        total.you ||= Number(entry.you) > 0;
+        totals.set(entry.board, total);
+      }
+      const bar = document.querySelector('.boardlist');
+      if (!bar) return;
+      const links = totals.size ? watcherBoardLinks(bar) : null;
+      boardObserver?.disconnect();
+      const activeBadgeLinks = new Set();
+      for (const count of bar.querySelectorAll('.ts-watch-count')) {
+        const link = count.parentElement;
+        const board = link?.dataset.tsWatchBoard;
+        if (!link || link.tagName !== 'A' || !totals.has(board) || activeBadgeLinks.has(link)) {
+          count.remove();
+          continue;
+        }
+        activeBadgeLinks.add(link);
+      }
+      for (const link of bar.querySelectorAll('[data-ts-watch-board]')) {
+        if (totals.has(link.dataset.tsWatchBoard)) continue;
+        if (link.dataset.tsWatchAdded) link.remove();
+        else delete link.dataset.tsWatchBoard;
+      }
+      for (const [board, total] of totals) {
+        let link = links.get(board)?.[0];
+        if (!link) {
+          let pinnedBoards = bar.querySelector('#watch-pinned');
+          if (!pinnedBoards) {
+            pinnedBoards = document.createElement('span');
+            pinnedBoards.id = 'watch-pinned';
+            bar.appendChild(pinnedBoards);
+          }
+          link = document.createElement('a');
+          link.href = `/${board}/`;
+          link.textContent = `/${board}/`;
+          link.className = 'cb-item cb-cat';
+          link.dataset.tsWatchAdded = 'true';
+          pinnedBoards.appendChild(link);
+        }
+        link.dataset.tsWatchBoard = board;
+        const count = link.querySelector('.ts-watch-count') || document.createElement('span');
+        count.className = `ts-watch-count${total.you ? ' hb-warning' : ''}`;
+        const countText = total.unread ? ` (${total.unread})` : '';
+        if (count.textContent !== countText) count.textContent = countText;
+        if (link.lastChild !== count) link.appendChild(count);
+        if (!boundBoards.has(link)) {
+          boundBoards.add(link);
+          link.addEventListener('mouseover', e => {
+            if (!link.dataset.tsWatchBoard) return;
+            e.stopImmediatePropagation();
+            hoverBoard = link.dataset.tsWatchBoard;
+            show(link);
+          }, true);
+          link.addEventListener('mouseleave', hideSoon);
+          link.addEventListener('focus', () => {
+            if (!link.dataset.tsWatchBoard) return;
+            hoverBoard = link.dataset.tsWatchBoard;
+            show(link);
+          });
+          link.addEventListener('blur', hideSoon);
+        }
+      }
+      boardObserver?.observe(bar, { childList: true, subtree: true });
+    }
+
+    function render() {
+      const stored = JSON.parse(localStorage.getItem('Thread Settings') || '{}');
+      const threads = readWatchedThreads(stored);
+      const keys = Object.keys(threads);
+      const hasWatchedThreads = keys.length > 0;
+      if (hadWatchedThreads && !hasWatchedThreads) closePanel();
+      hadWatchedThreads = hasWatchedThreads;
+      list.replaceChildren();
+      for (const key of keys) {
+        const entry = threads[key];
+        if (!pinned && hoverBoard && entry.board !== hoverBoard) continue;
+        const row = document.createElement('div');
+        row.className = 'ts-watcher-row';
+        row.classList.toggle('current', key === currentKey);
+        row.classList.toggle('quoting-you', Number(entry.you) > 0);
+        row.classList.toggle('dead-thread', !!entry.dead);
+        const link = document.createElement('a');
+        link.href = watchedThreadUrl(entry, stored);
+        const title = entry.title || `/${entry.board}/ - ${entry.id}`;
+        const fullTitle = title.startsWith(`/${entry.board}/`) ? title : `/${entry.board}/ - ${title}`;
+        const fullLabel = entry.unread ? `(${entry.unread}) ${fullTitle}` : fullTitle;
+        if (entry.unread) {
+          const count = document.createElement('span');
+          count.className = 'ts-watch-count';
+          count.textContent = `(${entry.unread})`;
+          link.append(count);
+        }
+        const titleLabel = document.createElement('span');
+        titleLabel.className = 'ts-watcher-title';
+        titleLabel.textContent = fullTitle;
+        link.append(titleLabel);
+        link.title = entry.error ? `${fullLabel}\nUpdate failed; retrying automatically` : fullLabel;
+        const remove = document.createElement('a');
+        remove.href = '#';
+        remove.className = 'fa fa-times';
+        remove.dataset.watch = 'remove';
+        remove.title = `Stop watching /${entry.board}/${entry.id}`;
+        remove.setAttribute('aria-label', remove.title);
+        remove.addEventListener('click', async e => {
+          e.preventDefault();
+          await saveWatchedThread(key, null);
+          render();
+          schedule();
+        });
+        row.append(link, remove);
+        list.appendChild(row);
+      }
+      if (!list.childElementCount) list.textContent = 'No watched threads.';
+      renderBoards(threads);
+      if (watchLink) watchLink.textContent = threads[currentKey] ? 'Stop watching this thread' : 'Watch this thread';
+      document.dispatchEvent(new Event('ts-watch-change'));
+      renderRefreshState(threads);
+      return threads;
+    }
+
+    function clampPanel() {
+      const rect = panel.getBoundingClientRect();
+      panel.style.left = `${Math.max(0, Math.min(rect.left, innerWidth - rect.width))}px`;
+      panel.style.top = `${Math.max(0, Math.min(rect.top, innerHeight - rect.height))}px`;
+    }
+
+    function show(anchor, popout = false) {
+      clearTimeout(closeTimer);
+      if (!pinned) {
+        const rect = anchor.getBoundingClientRect();
+        panel.style.left = `${rect.left}px`;
+        panel.style.top = `${rect.bottom}px`;
+      }
+      hoverAnchor = anchor;
+      pinned = pinned || popout;
+      render();
+      panel.hidden = false;
+      panel.classList.toggle('popped', pinned);
+      hoverAnchor?.setAttribute('aria-expanded', 'true');
+      clampPanel();
+    }
+
+    function closePanel() {
+      clearTimeout(closeTimer);
+      pinned = false;
+      panel.hidden = true;
+      panel.classList.remove('popped');
+      hoverAnchor?.setAttribute('aria-expanded', 'false');
+    }
+
+    function hideSoon() {
+      clearTimeout(closeTimer);
+      closeTimer = setTimeout(() => {
+        if (!pinned && !panel.contains(document.activeElement)) closePanel();
+      }, 200);
+    }
+
+    panel.addEventListener('mouseenter', () => clearTimeout(closeTimer));
+    panel.addEventListener('mouseleave', hideSoon);
+    panel.addEventListener('focusout', hideSoon);
+    panel.querySelector('[data-watch="close"]').onclick = closePanel;
+    const head = panel.querySelector('.ts-watcher-head');
+    head.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || e.target.closest('[data-watch]')) return;
+      e.preventDefault();
+      pinned = true;
+      render();
+      panel.classList.add('popped');
+      const rect = panel.getBoundingClientRect();
+      const x = e.clientX - rect.left;
+      const y = e.clientY - rect.top;
+      head.setPointerCapture(e.pointerId);
+      head.onpointermove = event => {
+        panel.style.left = `${event.clientX - x}px`;
+        panel.style.top = `${event.clientY - y}px`;
+        clampPanel();
+      };
+      head.onlostpointercapture = () => { head.onpointermove = null; };
+    });
+    window.addEventListener('resize', () => { if (!panel.hidden) clampPanel(); });
+
+    if (currentKey) {
+      waitForElement('#watch-thread > a', nativeLink => {
+        watchLink = nativeLink.cloneNode(false);
+        watchLink.dataset.tsWatch = 'true';
+        nativeLink.replaceWith(watchLink);
+        watchLink.onclick = async e => {
+          e.preventDefault();
+          const entry = readWatchedThreads()[currentKey];
+          await saveWatchedThread(currentKey, entry ? null : {
+            board: currentBoard, id: currentThreadId, readAt: Date.now(),
+            title: document.querySelector('.post.op .subject')?.textContent.trim() || `/${currentBoard}/ - ${currentThreadId}`,
+            unread: 0, you: 0
+          });
+          render();
+          schedule();
+        };
+        render();
+      });
+    }
+
+    function cancelPoll() {
+      clearTimeout(timer);
+      timer = null;
+      timerAt = Infinity;
+    }
+
+    function queuePoll(delay) {
+      const due = Date.now() + delay;
+      if (timer && timerAt <= due) return;
+      cancelPoll();
+      timerAt = due;
+      timer = setTimeout(() => {
+        timer = null;
+        timerAt = Infinity;
+        poll();
+      }, delay);
+    }
+
+    function schedule() {
+      if (polling || suspended) { cancelPoll(); return; }
+      if (!navigator.locks) {
+        refreshIcon.title = 'Thread Watcher requires a browser with Web Locks support.';
+        return;
+      }
+      let next = Infinity;
+      for (const entry of Object.values(readWatchedThreads())) {
+        if (!entry.dead) next = Math.min(next, entry.nextCheck ?? 0);
+      }
+      if (next !== Infinity) queuePoll(Math.max(250, next - Date.now()));
+      else cancelPoll();
+    }
+
+    async function fetchJson(url, signal) {
+      const response = await fetch(url, { signal, cache: 'no-cache' });
+      if (response.status === 404) return missingResponse;
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.json();
+    }
+
+    async function checkThreads() {
+      for (const key of Object.keys(readWatchedThreads())) {
+        if (suspended) break;
+        const entry = readWatchedThreads()[key];
+        if (!entry || entry.dead || entry.nextCheck > Date.now()) continue;
+        let lastId = 0;
+        let failed = false;
+        let changed = false;
+        let dead = false;
+        let posts = null;
+        let title = '';
+        controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), timing.error);
+        const started = Date.now();
+        try {
+          const json = await fetchJson(`/${entry.board}/res/${entry.id}.json?${Math.floor(Date.now() / 1000)}`, controller.signal);
+          if (json === missingResponse) {
+            dead = true;
+          } else {
+            posts = json.posts;
+            if (!Array.isArray(posts) || !posts.length) throw new Error('Invalid thread data');
+            for (let i = 0; i < posts.length; i++) {
+              const id = Number(posts[i].no);
+              if (!Number.isFinite(id) || !Number.isFinite(Number(posts[i].time))) throw new Error('Invalid post');
+              lastId = Math.max(lastId, id);
+            }
+            changed = lastId > (entry.lastId || 0);
+            if (posts[0].sub) title = new DOMParser().parseFromString(posts[0].sub, 'text/html').body.textContent.trim();
+          }
+        } catch (e) {
+          if (suspended) break;
+          posts = null;
+          failed = true;
+        } finally {
+          clearTimeout(timeout);
+        }
+        await saveWatchedThread(key, (latest, stored) => {
+          if (suspended || (latest.requestStarted || 0) > started) return;
+          latest.error = failed;
+          delete latest.htmlLastModified;
+          latest.updatedAt = Date.now();
+          if (dead) {
+            latest.dead = true;
+            latest.requestStarted = started;
+            delete latest.recount;
+          } else if (posts) {
+            latest.dead = false;
+            latest.lastId = lastId;
+            if (title) latest.title = `/${entry.board}/ - ${title}`;
+            syncWatcherUnread(latest, readOwnPosts(), stored, posts);
+            delete latest.recount;
+            latest.requestStarted = started;
+          }
+          latest.delay = failed ? timing.error : changed ? timing.min : Math.min((latest.delay || timing.min) * 2, timing.max);
+          latest.nextCheck = Date.now() + latest.delay;
+          return latest;
+        });
+        renderRefreshState();
+        const stagger = started + 2000 - Date.now();
+        if (!suspended && stagger > 0) await new Promise(resolve => setTimeout(resolve, stagger));
+      }
+    }
+
+    async function poll() {
+      if (polling || suspended || !navigator.locks) return;
+      polling = true;
+      let acquired = false;
+      let failed = false;
+      try {
+        await navigator.locks.request('ts-thread-watcher', { ifAvailable: true }, async lock => {
+          if (!lock || suspended) return;
+          acquired = true;
+          await checkThreads();
+        });
+      } catch (e) {
+        failed = true;
+        refreshIcon.title = 'Watcher update failed; retrying.';
+      } finally {
+        controller = null;
+        polling = false;
+        const threads = render();
+        if (acquired && !failed) refreshIcon.title = Object.values(threads).some(entry => entry.error) ? 'Update failed; retrying automatically.' : 'Refresh';
+        if (failed && !suspended) queuePoll(timing.error);
+        else if (acquired) schedule();
+        else if (!suspended) queuePoll(1000);
+      }
+    }
+
+    refreshIcon.onclick = async () => {
+      if (manualRefresh.size || !navigator.locks) return;
+      const threads = readWatchedThreads();
+      manualRefresh.clear();
+      for (const key of Object.keys(threads)) manualRefresh.add(key);
+      if (!manualRefresh.size) { renderRefreshState(threads); return; }
+      manualEnqueuing = true;
+      renderRefreshState();
+      try {
+        await updateWatcherSettings(latest => {
+          const liveThreads = readWatchedThreads(latest);
+          let changed = false;
+          for (const key of manualRefresh) {
+            const entry = liveThreads[key];
+            if (!entry) continue;
+            entry.dead = false;
+            entry.nextCheck = 0;
+            changed = true;
+          }
+          return changed;
+        });
+      } finally {
+        manualEnqueuing = false;
+      }
+      renderRefreshState();
+      cancelPoll();
+      poll();
+    };
+    async function syncOwnership() {
+      const ownValue = localStorage.getItem('own_posts');
+      if (ownValue === ownSnapshot) return;
+      ownSnapshot = ownValue;
+      await requestRecounts();
+    }
+    async function retryCurrentThread() {
+      if (currentKey) {
+        await saveWatchedThread(currentKey, entry => {
+          entry.nextCheck = Math.min(entry.nextCheck ?? Infinity, Date.now() + timing.min);
+          return entry;
+        });
+      }
+      schedule();
+    }
+    let sourceStarted = 0;
+    document.addEventListener('ts-thread-response', async e => {
+      if (!currentKey || suspended) return;
+      const { status: responseStatus, html, started, parsedResponse, lastModified, partialRequest } = e.detail;
+      if (started < sourceStarted) return;
+      sourceStarted = started;
+      if (responseStatus !== 200) {
+        await retryCurrentThread();
+        return;
+      }
+      if (!readWatchedThreads()[currentKey]) return;
+      const partialPage = partialRequest || /\/res\/\d+\+\d+\.html/.test(location.pathname);
+      if (!/<\/html>\s*$/i.test(html)) { await retryCurrentThread(); return; }
+      let partial = partialPage;
+      let accepted = false;
+      await saveWatchedThread(currentKey, (entry, stored) => {
+        if (suspended || (entry.requestStarted || 0) > started) return;
+        const unchanged = !partialPage && lastModified && entry.htmlLastModified === lastModified &&
+          !entry.dead && !entry.error && !entry.recount;
+        if (!unchanged) {
+          const parsed = watcherResponsePosts(html, currentThreadId, parsedResponse);
+          if (!parsed) return;
+          partial = parsed.partial || partialPage;
+          const lastId = Math.max(...parsed.posts.map(post => post.no), partial ? entry.lastId || 0 : 0);
+          if (lastId > (entry.lastId || 0)) entry.delay = timing.min;
+          entry.lastId = lastId;
+          if (parsed.title) entry.title = `/${currentBoard}/ - ${parsed.title}`;
+          if (partial) {
+            delete entry.htmlLastModified;
+            entry.nextCheck = Math.min(entry.nextCheck ?? Infinity, Date.now() + timing.min);
+          } else {
+            syncWatcherUnread(entry, readOwnPosts(), stored, parsed.posts, true);
+            delete entry.recount;
+            entry.htmlLastModified = lastModified || null;
+          }
+        }
+        entry.dead = false;
+        entry.error = false;
+        entry.requestStarted = started;
+        if (!partial) {
+          entry.updatedAt = Date.now();
+          const autoUpdate = document.getElementById('auto_update_status')?.checked;
+          const seconds = Number(document.getElementById('update_secs')?.textContent.trim());
+          const nativeDelay = autoUpdate ? Math.max(timing.min, seconds * 1000 || timing.min) + timing.error : timing.min;
+          entry.nextCheck = Date.now() + Math.min(timing.max, nativeDelay);
+        }
+        accepted = true;
+        return entry;
+      });
+      if (suspended || started !== sourceStarted) return;
+      const current = readWatchedThreads()[currentKey];
+      if (!current || current.requestStarted > started) return;
+      if (!accepted) { await retryCurrentThread(); return; }
+      render();
+      markRead();
+      schedule();
+    });
+    document.addEventListener('change', e => {
+      if (e.target.id === 'auto_update_status' && !e.target.checked) retryCurrentThread();
+    });
+    document.addEventListener('ts-ownership-change', syncOwnership);
+    async function requestRecounts(keys) {
+      await updateWatcherSettings(latest => {
+        const threads = readWatchedThreads(latest);
+        let changed = false;
+        for (const key of keys || Object.keys(threads)) {
+          if (queueWatcherRecount(threads[key])) changed = true;
+        }
+        return changed;
+      });
+      schedule();
+    }
+    document.addEventListener('ts-last-read-change', () => {
+      render();
+      schedule();
+    });
+    window.addEventListener('storage', async e => {
+      if (e.key === 'own_posts' || e.key === null) await syncOwnership();
+      if (e.key !== 'Thread Settings' && e.key !== null) return;
+      if (e.oldValue && e.newValue) {
+        const before = JSON.parse(e.oldValue);
+        const after = JSON.parse(e.newValue);
+        const keys = [];
+        for (const [key, entry] of Object.entries(readWatchedThreads(after))) {
+          const previous = before.watchedThreads?.[key];
+          if (entry.recount || !previous || entry.updatedAt !== previous.updatedAt) continue;
+          const read = settings => settings.lastReadPosts?.[entry.board]?.[entry.id];
+          if ((before.rememberLastRead ?? true) !== (after.rememberLastRead ?? true) ||
+              (after.rememberLastRead !== false && JSON.stringify(read(before)) !== JSON.stringify(read(after)))) keys.push(key);
+        }
+        if (keys.length) await requestRecounts(keys);
+      }
+      render();
+      schedule();
+    });
+    window.addEventListener('focus', async () => {
+      await syncOwnership();
+      schedule();
+    });
+    function suspendPolling() {
+      suspended = true;
+      cancelPoll();
+      controller?.abort();
+      retryCurrentThread();
+    }
+    window.addEventListener('pagehide', suspendPolling);
+    document.addEventListener('freeze', suspendPolling);
+    document.addEventListener('resume', () => { suspended = false; schedule(); });
+    window.addEventListener('pageshow', () => { suspended = false; schedule(); });
+    let readTimer;
+    function markRead() {
+      clearTimeout(readTimer);
+      readTimer = setTimeout(async () => {
+        if (!currentKey || document.hidden || !document.hasFocus()) return;
+        const stored = JSON.parse(localStorage.getItem('Thread Settings') || '{}');
+        if (stored.rememberLastRead !== false) return;
+        const entry = readWatchedThreads(stored)[currentKey];
+        const thread = document.getElementById(`thread_${currentThreadId}`);
+        if (!entry || !thread) return;
+        const rect = thread.getBoundingClientRect();
+        if (rect.bottom > innerHeight || rect.bottom < 0) return;
+        const posts = thread.querySelectorAll('.post[id^="reply_"], .post[id^="op_"]');
+        let lastId = 0;
+        for (let i = 0; i < posts.length; i++) {
+          if (posts[i].closest('.inline-cloned-post, .inline-quote-container, .post-hover')) continue;
+          lastId = Math.max(lastId, Number(posts[i].id.replace(/^(reply|op)_/, '')) || 0);
+        }
+        if (!lastId || lastId <= (entry.readId || 0)) return;
+        await saveWatchedThread(currentKey, (latest, latestSettings) => {
+          if (latestSettings.rememberLastRead !== false || lastId <= (latest.readId || 0)) return;
+          latest.readId = lastId;
+          latest.readAt = Date.now();
+          const thread = document.getElementById(`thread_${currentThreadId}`);
+          const fullThread = thread && !/\/res\/\d+\+\d+\.html/.test(location.pathname) && !thread.querySelector('.omitted');
+          if (fullThread && (!latest.lastId || lastId >= Number(latest.lastId))) {
+            latest.unread = 0;
+            latest.you = 0;
+            delete latest.recount;
+            latest.updatedAt = Date.now();
+          } else {
+            queueWatcherRecount(latest);
+          }
+          return latest;
+        }, entry);
+        render();
+        schedule();
+      }, 150);
+    }
+    window.addEventListener('scroll', markRead, { passive: true });
+    window.addEventListener('focus', markRead);
+    document.addEventListener('visibilitychange', markRead);
+    $(document).on('new_post', () => { syncOwnership(); markRead(); });
+    markRead();
+    boardObserver = new MutationObserver(() => renderBoards(readWatchedThreads()));
+    render();
+    schedule();
   }
 
   function unthreadPosts(posts) {
@@ -3479,6 +4439,65 @@
     enqueueOrRun(processThumb);
   }
 
+  const spoilerPreviews = new WeakMap();
+  const pendingSpoilerPreviews = new Map();
+
+  function finishSpoilerPreview(sourceUrl, request, thumbnailUrl) {
+    if (pendingSpoilerPreviews.get(sourceUrl) !== request) return;
+    pendingSpoilerPreviews.delete(sourceUrl);
+
+    for (const img of request.images) {
+      const current = spoilerPreviews.get(img);
+      if (!current || current.request !== request) continue;
+      spoilerPreviews.set(img, {
+        sourceUrl,
+        status: thumbnailUrl ? 'ready' : 'failed',
+        url: thumbnailUrl || ''
+      });
+      if (thumbnailUrl) img.src = thumbnailUrl;
+    }
+    request.images.clear();
+  }
+
+  function loadSpoilerPreview(img, sourceUrl) {
+    const current = spoilerPreviews.get(img);
+    if (current && current.sourceUrl === sourceUrl) {
+      if (current.status === 'ready') img.src = current.url;
+      return;
+    }
+
+    if (current?.request) {
+      const previous = current.request;
+      previous.images.delete(img);
+      spoilerPreviews.delete(img);
+      if (!previous.images.size && pendingSpoilerPreviews.get(previous.sourceUrl) === previous) {
+        pendingSpoilerPreviews.delete(previous.sourceUrl);
+        previous.cancel();
+      }
+    }
+
+    let request = pendingSpoilerPreviews.get(sourceUrl);
+    if (request) {
+      request.images.add(img);
+      spoilerPreviews.set(img, { sourceUrl, status: 'pending', request });
+      return;
+    }
+
+    request = { sourceUrl, images: new Set(), cancel: null };
+    request.images.add(img);
+    spoilerPreviews.set(img, { sourceUrl, status: 'pending', request });
+    pendingSpoilerPreviews.set(sourceUrl, request);
+    try {
+      request.cancel = captureVideoThumbnail(
+        sourceUrl,
+        thumbnailUrl => finishSpoilerPreview(sourceUrl, request, thumbnailUrl),
+        () => finishSpoilerPreview(sourceUrl, request, '')
+      );
+    } catch (e) {
+      finishSpoilerPreview(sourceUrl, request, '');
+    }
+  }
+
   function handleSpoilerMedia(post, unimportant, fileLink, spoilerImg) {
     if (!showSpoilerMedia) return;
     if (!unimportant || !unimportant.textContent.includes('Spoiler Image')) return;
@@ -3492,11 +4511,32 @@
     const href = fileLink.getAttribute('href');
     if (!href) return;
 
-    const isGif = href.endsWith('.gif');
-    const isVideo = href.includes('/player.php?v=');
+    let mediaUrl;
+    try {
+      mediaUrl = new URL(href, window.location.href);
+    } catch (e) {
+      return;
+    }
+
+    const isPlayer = /(?:^|\/)player\.php$/i.test(mediaUrl.pathname);
+    const isGif = /\.gif$/i.test(mediaUrl.pathname);
+    let videoUrl = '';
+    if (isPlayer) {
+      const source = mediaUrl.searchParams.get('v');
+      if (source) {
+        try {
+          const sourceUrl = new URL(source, mediaUrl);
+          if (/^https?:$/.test(sourceUrl.protocol) && /\.(?:mp4|webm)$/i.test(sourceUrl.pathname)) {
+            videoUrl = sourceUrl.href;
+          }
+        } catch (e) {}
+      }
+    } else if (/^https?:$/.test(mediaUrl.protocol) && /\.(?:mp4|webm)$/i.test(mediaUrl.pathname)) {
+      videoUrl = mediaUrl.href;
+    }
 
     if (isGif) {
-      fetch(href)
+      fetch(mediaUrl.href)
         .then(resp => resp.blob())
         .then(async blob => {
         try {
@@ -3514,13 +4554,12 @@
       return;
     }
 
-    if (isVideo) {
-      const match = href.match(/\/player\.php\?v=([^&]+)/);
-      if (match && match[1]) {
-        let videoPath = decodeURIComponent(match[1]);
-        const thumbPath = videoPath.replace('/src/', '/thumb/').replace(/\.\w+$/, '.jpg');
-        spoilerImg.src = thumbPath;
-      }
+    if (videoUrl) {
+      loadSpoilerPreview(spoilerImg, videoUrl);
+      return;
+    }
+
+    if (isPlayer) {
       return;
     }
 
@@ -3529,6 +4568,7 @@
 
   const TWEET_LINK_RE = /^https?:\/\/(?:\w+\.)?(?:twitter|x)\.com\/([^\/]+)\/status\/(\d+)/i;
   const API_PREFIX = 'https://api.fxtwitter.com/';
+  const VX_API_PREFIX = 'https://api.vxtwitter.com/';
   const HOLOPLUS_UUID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
   const HOLOPLUS_PAGE_CACHE_LIMIT = 10;
   const holoplusPageCache = new Map();
@@ -3742,10 +4782,124 @@
     return fragment;
   }
 
+  function normalizeVxTweetData(data, depth = 0) {
+    if (!data || typeof data !== 'object' || Array.isArray(data) || data.tweetID == null) {
+      throw new Error('Invalid VxTwitter API response');
+    }
+
+    const tweet = { id: String(data.tweetID), text: typeof data.text === 'string' ? data.text : '' };
+    const author = {};
+    if (typeof data.user_screen_name === 'string' && data.user_screen_name) {
+      author.screen_name = data.user_screen_name;
+      author.url = `https://x.com/${encodeURIComponent(data.user_screen_name)}`;
+    }
+    if (typeof data.user_name === 'string') author.name = data.user_name;
+    if (typeof data.user_profile_image_url === 'string') author.avatar_url = data.user_profile_image_url;
+    tweet.author = author;
+
+    if (data.date_epoch != null && Number.isFinite(Number(data.date_epoch))) {
+      tweet.created_timestamp = Number(data.date_epoch);
+    } else if (typeof data.date === 'string') {
+      const timestamp = Date.parse(data.date);
+      if (Number.isFinite(timestamp)) tweet.created_timestamp = Math.floor(timestamp / 1000);
+    }
+    if (data.likes != null) tweet.likes = data.likes;
+    if (data.retweets != null) tweet.retweets = data.retweets;
+    if (data.replies != null) tweet.replies = data.replies;
+
+    if (typeof data.replyingTo === 'string' && data.replyingTo && data.replyingToID != null) {
+      tweet.replying_to = data.replyingTo;
+      tweet.replying_to_status = String(data.replyingToID);
+    }
+
+    const media = { all: [], photos: [], videos: [] };
+    const extendedMedia = Array.isArray(data.media_extended) ? data.media_extended : [];
+    for (let i = 0; i < extendedMedia.length; i++) {
+      const source = extendedMedia[i];
+      if (!source || typeof source.url !== 'string' || !source.url) continue;
+      if (source.type === 'image') {
+        const photo = { type: 'photo', url: source.url };
+        media.photos.push(photo);
+        media.all.push(photo);
+      } else if (source.type === 'video' || source.type === 'gif') {
+        const video = {
+          type: source.type,
+          url: source.url,
+          variants: [{ url: source.url, content_type: 'video/mp4' }]
+        };
+        if (typeof source.thumbnail_url === 'string' && source.thumbnail_url) video.thumbnail_url = source.thumbnail_url;
+        media.videos.push(video);
+        media.all.push(video);
+      }
+    }
+    tweet.media = media;
+
+    if (data.translation && typeof data.translation === 'object') {
+      const translatedText = data.translation.text;
+      const sourceLanguage = data.translation.source_language;
+      const destinationLanguage = data.translation.destination_language;
+      if (typeof translatedText === 'string' && typeof sourceLanguage === 'string' && typeof destinationLanguage === 'string') {
+        tweet.translation = {
+          text: translatedText,
+          source_lang: sourceLanguage,
+          target_lang: destinationLanguage
+        };
+      }
+    }
+
+    if (data.pollData && Array.isArray(data.pollData.options) && data.pollData.options.length) {
+      const choices = [];
+      let totalVotes = 0;
+      let hasVoteCounts = false;
+      for (let i = 0; i < data.pollData.options.length; i++) {
+        const option = data.pollData.options[i];
+        if (!option || typeof option !== 'object') continue;
+        const choice = { label: typeof option.name === 'string' ? option.name : '' };
+        if (option.percent != null && Number.isFinite(Number(option.percent))) {
+          choice.percentage = Number(option.percent);
+        }
+        if (option.votes != null && Number.isFinite(Number(option.votes))) {
+          totalVotes += Number(option.votes);
+          hasVoteCounts = true;
+        }
+        choices.push(choice);
+      }
+      if (choices.length) {
+        tweet.poll = { choices };
+        if (hasVoteCounts) tweet.poll.total_votes = totalVotes;
+      }
+    }
+
+    if (data.article && typeof data.article === 'object') {
+      tweet.article = {
+        title: typeof data.article.title === 'string' ? data.article.title : '',
+        preview_text: typeof data.article.preview_text === 'string' ? data.article.preview_text : ''
+      };
+      if (typeof data.article.image === 'string' && data.article.image) {
+        tweet.article.cover_media = { media_info: { original_img_url: data.article.image } };
+      }
+    }
+
+    if (depth < 5 && data.qrt && typeof data.qrt === 'object') {
+      tweet.quote = normalizeVxTweetData(data.qrt, depth + 1);
+    }
+
+    return tweet;
+  }
+
   async function fetchTweetData(apiUrl) {
-    const path = apiUrl.replace(/^https?:\/\/(?:\w+\.)?api\.fxtwitter\.com\//i, '');
-    const resp = await fetch(API_PREFIX + path + '/en', { credentials: 'omit' });
-    if (!resp.ok) throw new Error('API ' + resp.status);
+    const path = apiUrl
+      .replace(/^https?:\/\/(?:\w+\.)?api\.fxtwitter\.com\//i, '')
+      .replace(/^\/+|\/+$/g, '');
+    const apiPath = path + '/en';
+    const resp = await fetch(API_PREFIX + apiPath, { credentials: 'omit' });
+    if (!resp.ok) {
+      if (resp.status !== 404) throw new Error('API ' + resp.status);
+
+      const vxResp = await fetch(VX_API_PREFIX + apiPath, { credentials: 'omit' });
+      if (!vxResp.ok) throw new Error('Vx API ' + vxResp.status);
+      return normalizeVxTweetData(await vxResp.json());
+    }
     const data = await resp.json();
     if (!data || !data.tweet) throw new Error('Invalid API response');
     return data.tweet;
@@ -5558,10 +6712,9 @@
       !post.closest('.thread[data-cached="yes"], .thread[id^="thread_iqdummy_"], .thread[id^="thread_archdummy_"], .thread[id^="thread_archcache_"]');
   }
 
-  function getQuoteTarget(link, sourceBoard) {
-    if (!link || link.getAttribute('rel') === 'nofollow') return null;
-
-    const text = (link.textContent || '').trim();
+  function parseQuoteTarget(text, href, rel, sourceBoard, baseUrl = location.href) {
+    if (/\bnofollow\b/i.test(rel || '')) return null;
+    text = (text || '').trim();
     const textMatch = text.match(/^>>>\s*\/([a-zA-Z0-9_-]+)\/(\d+)\b|^>>\s*(?:\/([a-zA-Z0-9_-]+)\/)?(\d+)\b/);
     if (!textMatch) return null;
 
@@ -5569,13 +6722,18 @@
     const id = textMatch[2] || textMatch[4];
     if (!board) {
       try {
-        const url = new URL(link.getAttribute('href') || link.href, location.href);
+        const url = new URL(href || '', baseUrl);
         const pathMatch = url.pathname.match(/^\/([a-zA-Z0-9_-]+)\/(?:res\/\d+|post\/\d+|thread\/\d+)/);
         if (pathMatch) board = pathMatch[1];
       } catch (e) {}
     }
 
     return { board: board || sourceBoard, id };
+  }
+
+  function getQuoteTarget(link, sourceBoard, baseUrl = location.href) {
+    if (!link) return null;
+    return parseQuoteTarget(link.textContent, link.getAttribute('href') || link.href, link.getAttribute('rel'), sourceBoard, baseUrl);
   }
 
   function getOwnershipQuotes(post, identity) {
@@ -5853,6 +7011,7 @@
       stored[storedBoard] = Array.from(storedIds);
     }
     localStorage.setItem(OWN_POSTS_STORAGE_KEY, JSON.stringify(stored));
+    document.dispatchEvent(new Event('ts-ownership-change'));
     updateOwnershipSnapshot(normalizedBoard, id, shouldOwn);
     reconcileOwnershipChange(normalizedBoard, id, previousOwnPostsByBoard, ownPostsByBoard);
     return true;
@@ -6305,6 +7464,7 @@
   let tsPostBorderColor = '';
   let tsSelectionBgColor = '';
   const colorWaits = new Set();
+  let themeColorsInitialized = false;
 
   let currentStyleClass = '';
 
@@ -6329,7 +7489,7 @@
       lines.push(`--you-border-style: ${youBorderStyle};`);
     }
     if (enableGallery && tsSelectionBgColor) lines.push(`--ts-selection-bg-color: ${tsSelectionBgColor};`);
-    if (enableOekaki || enableGallery) {
+    if (enableOekaki || enableGallery || threadWatcher) {
       if (tsPostBgColor) lines.push(`--ts-post-bg-color: ${tsPostBgColor};`);
       if (tsPostBgImage) lines.push(`--ts-post-bg-image: ${tsPostBgImage};`);
       if (tsPostTextColor) lines.push(`--ts-post-text-color: ${tsPostTextColor};`);
@@ -6353,17 +7513,15 @@
   function computeStyleColors() {
     colorWaits.clear();
     const post = document.querySelector('.post.reply:not(.inline-cloned-post)') || document.querySelector('.post.op');
+    const catalogPost = document.querySelector('#Grid .thread, .theme-catalog div.thread');
 
-    if (!post) {
-      if (scrollMarker || linkEmbed || inlineQuoting || enableOekaki || enableGallery) {
-        waitForColor('.post.reply:not(.inline-cloned-post), .post.op', () => {
-          computeStyleColors();
-        });
-      }
-      return;
+    if (currentBoard && !post && !catalogPost && (scrollMarker || linkEmbed || inlineQuoting || enableOekaki || enableGallery || threadWatcher)) {
+      waitForColor('.post.reply:not(.inline-cloned-post), .post.op, #Grid .thread, .theme-catalog div.thread', () => {
+        computeStyleColors();
+      });
     }
 
-    if (scrollMarker) {
+    if (scrollMarker && post) {
       const bodyLink = post.querySelector('.body a') || document.querySelector('.post.reply .body a, .post.op .body a');
       if (bodyLink) {
         youMarkerColor = getComputedStyle(bodyLink).color;
@@ -6374,7 +7532,7 @@
       }
     }
 
-    if (linkEmbed) {
+    if (linkEmbed && post) {
       const baseLink = post.querySelector('a') || document.querySelector('.post.reply a, .post.op a');
       if (baseLink) {
         tsLinkColor = getComputedStyle(baseLink).color;
@@ -6385,7 +7543,7 @@
       }
     }
 
-    if (inlineQuoting) {
+    if (inlineQuoting && post) {
       const postMenu = document.querySelector('.post > .intro > a.post-btn:not(.ts-inline-post-menu-btn)');
       const postNo = post.querySelector('.intro a.post_no');
       const mentioned = post.querySelector('span.mentioned a') || document.querySelector('.post.reply span.mentioned a, .post.op span.mentioned a');
@@ -6424,26 +7582,35 @@
       }
     }
 
-    if (enableGallery) {
+    if (enableGallery && post) {
       const selection = getComputedStyle(post.querySelector('.body') || post, '::selection').backgroundColor;
       tsSelectionBgColor = selection && selection !== 'transparent' && selection !== 'rgba(0, 0, 0, 0)' ? selection : '';
     }
 
-    if (enableOekaki || enableGallery) {
-      const postCs = getComputedStyle(post);
+    if (enableOekaki || enableGallery || threadWatcher) {
+      const themePost = post || catalogPost || document.body;
+      const postCs = getComputedStyle(themePost);
+      const bodyCs = getComputedStyle(document.body);
       const readPostBg = (cs) => ({
         color: (cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' && cs.backgroundColor !== 'transparent') ? cs.backgroundColor : '',
         image: (cs.backgroundImage && cs.backgroundImage !== 'none') ? cs.backgroundImage : ''
       });
-      let bg = readPostBg(postCs);
+      let bg = !post && catalogPost ? readPostBg(bodyCs) : readPostBg(postCs);
       if (!bg.color && !bg.image) {
-        bg = readPostBg(getComputedStyle(document.body));
+        bg = readPostBg(bodyCs);
+      }
+      if (!bg.color && !bg.image) {
+        bg = readPostBg(getComputedStyle(document.documentElement));
       }
       tsPostBgColor = bg.color;
       tsPostBgImage = bg.image;
-      tsPostTextColor = postCs.color || '';
-      tsPostBorderColor = (postCs.borderTopStyle !== 'none' && parseFloat(postCs.borderTopWidth) > 0)
-        ? `${postCs.borderTopWidth} ${postCs.borderTopStyle} ${postCs.borderTopColor}`
+      tsPostTextColor = postCs.color || bodyCs.color || '';
+      const borderSide = ['Top', 'Right', 'Bottom', 'Left'].find(side => {
+        const style = postCs[`border${side}Style`];
+        return style !== 'none' && style !== 'hidden' && parseFloat(postCs[`border${side}Width`]) > 0;
+      });
+      tsPostBorderColor = borderSide
+        ? `${postCs[`border${borderSide}Width`]} ${postCs[`border${borderSide}Style`]} ${postCs[`border${borderSide}Color`]}`
         : '';
     }
 
@@ -6565,16 +7732,19 @@
 
         window.changeStyle = function(...args) {
           const result = originalChangeStyle.apply(this, args);
-
           const activeLink = document.querySelector('link#stylesheet[rel="stylesheet"]:not([media="none"])');
 
           if (activeLink) {
             const href = activeLink.getAttribute('href');
 
             if (href && href !== "") {
-              activeLink.addEventListener('load', () => {
+              const finishStyleLoad = () => {
+                activeLink.removeEventListener('load', finishStyleLoad);
+                activeLink.removeEventListener('error', finishStyleLoad);
                 window.dispatchEvent(new Event('style-loaded'));
-              }, { once: true });
+              };
+              activeLink.addEventListener('load', finishStyleLoad);
+              activeLink.addEventListener('error', finishStyleLoad);
             } else {
               window.dispatchEvent(new Event('style-loaded'));
             }
@@ -6587,6 +7757,26 @@
 
     document.documentElement.appendChild(script);
     script.remove();
+  }
+
+  function initializeThemeColors() {
+    if (themeColorsInitialized) return;
+    themeColorsInitialized = true;
+    const refresh = () => {
+      updateStyleAttribute();
+      computeStyleColors();
+      if (currentThreadId && scrollMarker) scheduleRailRebuild();
+    };
+    refresh();
+    hookChangeStyle();
+    window.addEventListener('style-loaded', refresh);
+
+    const activeSheet = document.querySelector('link#stylesheet[rel="stylesheet"]:not([media="none"])');
+    if (activeSheet && activeSheet.href && !activeSheet.sheet) {
+      activeSheet.addEventListener('load', refresh, { once: true });
+    } else if (!activeSheet && document.readyState !== 'complete') {
+      window.addEventListener('load', refresh, { once: true });
+    }
   }
 
   function initializeHeaderBar() {
@@ -6883,6 +8073,7 @@
       const link = getWatchLink();
       watchEntry.textContent = link && /stop watching/i.test(link.textContent) ? 'Unwatch thread' : 'Watch thread';
     }
+    document.addEventListener('ts-watch-change', syncWatchLabel);
 
     watchEntry.addEventListener('click', e => {
       e.preventDefault();
@@ -10347,8 +11538,9 @@
               unreadSet.delete(id);
             }
           }
-          updateUnreadTitle();
         }
+        syncReadPosts(entry);
+        updateUnreadTitle();
       });
 
       document.addEventListener('visibilitychange', () => {
@@ -10492,30 +11684,7 @@
     }
 
     if (scrollMarker || linkEmbed || inlineQuoting || highlightPosts || enableOekaki || enableGallery) {
-      updateStyleAttribute();
-      computeStyleColors();
-      hookChangeStyle();
-
-      window.addEventListener('style-loaded', () => {
-        updateStyleAttribute();
-        computeStyleColors();
-        if (scrollMarker) scheduleRailRebuild();
-      });
-
-      const activeSheet = document.querySelector('link#stylesheet[rel="stylesheet"]:not([media="none"])');
-      if (activeSheet && activeSheet.href && !activeSheet.sheet) {
-        activeSheet.addEventListener('load', () => {
-          updateStyleAttribute();
-          computeStyleColors();
-          if (scrollMarker) scheduleRailRebuild();
-        }, { once: true });
-      } else if (!activeSheet && document.readyState !== 'complete') {
-        window.addEventListener('load', () => {
-          updateStyleAttribute();
-          computeStyleColors();
-          if (scrollMarker) scheduleRailRebuild();
-        }, { once: true });
-      }
+      initializeThemeColors();
     }
 
     const needPerPostProcessing = appendQuotes ||
@@ -11135,6 +12304,459 @@
     }
   }
 
+  function createFireworksGL(canvas) {
+    let gl;
+    try {
+      gl = canvas.getContext('webgl2', {
+        alpha: true, antialias: true, depth: false,
+        premultipliedAlpha: true, stencil: false
+      });
+    } catch (error) {
+      return null;
+    }
+    if (!gl) return null;
+
+    const vertexSource = `#version 300 es
+      precision highp float;
+      layout(location = 0) in vec4 geometry;
+      layout(location = 1) in vec4 style;
+      uniform vec2 resolution;
+      out vec2 local;
+      flat out vec4 item;
+      void main() {
+        vec2 point = geometry.xy;
+        gl_Position = vec4(point.x / resolution.x * 2.0 - 1.0,
+          1.0 - point.y / resolution.y * 2.0, 0.0, 1.0);
+        local = geometry.zw;
+        item = style;
+      }
+    `;
+    const fragmentSource = `#version 300 es
+      precision highp float;
+      in vec2 local;
+      flat in vec4 item;
+      out vec4 result;
+      vec3 hsl(float hue, float lightness) {
+        float h = mod(hue, 360.0) / 360.0;
+        vec3 rgb = clamp(abs(mod(h * 6.0 + vec3(0.0, 4.0, 2.0), 6.0) - 3.0) - 1.0, 0.0, 1.0);
+        float chroma = 2.0 * min(lightness, 1.0 - lightness);
+        return rgb * chroma + lightness - chroma * 0.5;
+      }
+      vec4 radialGlow(float hue, float radius) {
+        vec4 white = vec4(1.0);
+        vec4 inner = vec4(hsl(hue, 0.85), 0.95);
+        vec4 middle = vec4(hsl(hue, 0.60), 0.30);
+        vec4 outer = vec4(hsl(hue, 0.50), 0.0);
+        if (radius < 0.12) return mix(white, inner, radius / 0.12);
+        if (radius < 0.32) return mix(inner, middle, (radius - 0.12) / 0.20);
+        return mix(middle, outer, min(1.0, (radius - 0.32) / 0.68));
+      }
+
+      float coverage(float width, float d) {
+        return clamp(width + 0.5 - d, 0.0, min(1.0, width * 2.0));
+      }
+
+      void main() {
+        float hue = item.x;
+        float opacity = item.y;
+        float halfWidth = item.z;
+        float lightness = item.w;
+        vec4 color;
+        if (halfWidth > 0.0) {
+          float d = abs(local.y) * (halfWidth + 0.75);
+          float intensity = coverage(halfWidth / 3.0, d) + 0.14 * coverage(halfWidth, d);
+          color = vec4(hsl(hue, lightness), intensity * clamp(local.x, 0.0, 1.0));
+        } else {
+          color = lightness == 1.0 ? vec4(1.0) : radialGlow(hue, length(local));
+        }
+        float alpha = opacity * color.a;
+        result = vec4(color.rgb * alpha, alpha);
+      }
+    `;
+
+    const program = gl.createProgram();
+    if (!program) return null;
+    function attach(type, source) {
+      const shader = gl.createShader(type);
+      if (!shader) return;
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    attach(gl.VERTEX_SHADER, vertexSource);
+    attach(gl.FRAGMENT_SHADER, fragmentSource);
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program);
+      return null;
+    }
+
+    const stride = 8;
+    const vertices = new Float32Array(65536 * stride);
+    const buffer = gl.createBuffer();
+    if (!buffer) {
+      gl.deleteProgram(program);
+      return null;
+    }
+    const resolution = gl.getUniformLocation(program, 'resolution');
+    let pixelRatio = 1;
+    let cursor = 0;
+
+    gl.useProgram(program);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, vertices.byteLength, gl.DYNAMIC_DRAW);
+    for (let i = 0; i < 2; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, 4, gl.FLOAT, false, stride * 4, i * 16);
+    }
+
+    function resize(width, height, ratio) {
+      pixelRatio = ratio;
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(height * ratio);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(resolution, width, height);
+    }
+
+    function begin() {
+      cursor = 0;
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+
+    function vertex(x, y, u, v, hue, alpha, width, lightness) {
+      vertices[cursor++] = x;
+      vertices[cursor++] = y;
+      vertices[cursor++] = u;
+      vertices[cursor++] = v;
+      vertices[cursor++] = hue;
+      vertices[cursor++] = alpha;
+      vertices[cursor++] = width;
+      vertices[cursor++] = lightness;
+    }
+
+    function startStrip() {
+      const start = cursor;
+      cursor += stride;
+      return start;
+    }
+    function finishStrip(start) {
+      vertices.copyWithin(start, start + stride, start + 2 * stride);
+      vertices.copyWithin(cursor, cursor - stride, cursor);
+      cursor += stride;
+    }
+
+    function trail(particle, lineWidth, alpha) {
+      const points = particle.trail;
+      const first = points[0];
+      const dx = particle.x - first.x;
+      const dy = particle.y - first.y;
+      const lengthSquared = dx * dx + dy * dy;
+      if (lengthSquared < 0.000001) return;
+
+      const halfWidth = 1.5 * lineWidth * pixelRatio;
+      const edge = (halfWidth + 0.75) / pixelRatio;
+      const lightness = particle.flight ? 0.75 : 0.68;
+      const last = points.at(-1).age === particle.age ? points.length - 1 : points.length;
+      const start = startStrip();
+      for (let i = 0; i <= last; i++) {
+        const point = points[i] || particle;
+        const prev = points[i - 1] || first;
+        const next = points[i + 1] || particle;
+        const vx = next.x - prev.x;
+        const vy = next.y - prev.y;
+        const scale = edge / (Math.sqrt(vx * vx + vy * vy) || 1);
+        const ox = -vy * scale;
+        const oy = vx * scale;
+        const fade = ((point.x - first.x) * dx + (point.y - first.y) * dy) / lengthSquared;
+        vertex(point.x + ox, point.y + oy, fade, 1, particle.hue, alpha, halfWidth, lightness);
+        vertex(point.x - ox, point.y - oy, fade, -1, particle.hue, alpha, halfWidth, lightness);
+      }
+      finishStrip(start);
+    }
+
+    function quad(hue, x, y, size, alpha, lightness) {
+      const r = size / 2;
+      const start = startStrip();
+      vertex(x - r, y - r, -1, -1, hue, alpha, 0, lightness);
+      vertex(x + r, y - r,  1, -1, hue, alpha, 0, lightness);
+      vertex(x - r, y + r, -1,  1, hue, alpha, 0, lightness);
+      vertex(x + r, y + r,  1,  1, hue, alpha, 0, lightness);
+      finishStrip(start);
+    }
+
+    function glow(hue, x, y, size, alpha) {
+      quad(hue, x, y, size, alpha, 0);
+    }
+
+    function core(x, y, alpha) {
+      quad(0, x, y, 1, alpha, 1);
+    }
+
+    function end() {
+      if (!cursor) return;
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices, 0, cursor);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, cursor / stride);
+    }
+
+    function destroy() {
+      gl.deleteBuffer(buffer);
+      gl.deleteProgram(program);
+    }
+
+    return { resize, begin, trail, glow, core, end, destroy };
+  }
+
+  function fireworksEffect(duration) {
+    if (document.getElementById('fireworks-container')) return;
+
+    const canvas = document.createElement('canvas');
+    const gpu = createFireworksGL(canvas);
+    if (!gpu) return;
+    canvas.id = 'fireworks-container';
+    canvas.setAttribute('aria-hidden', 'true');
+    Object.assign(canvas.style, {
+      position: 'fixed', inset: 0, width: '100%', height: '100%',
+      pointerEvents: 'none', zIndex: 9999
+    });
+    document.body.appendChild(canvas);
+
+    const rockets = [];
+    const sparks = [];
+    const flashes = [];
+    const maxParticles = 700;
+    const burstSizes = { peony: 100, ring: 80, willow: 100, palm: 56 };
+    const types = Object.keys(burstSizes);
+    const palettes = [[0, 335, 45], [195, 225, 280], [285, 325, 40], [45, 35, 55], [145, 180, 55], [20, 355, 50]];
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const started = performance.now();
+    const deadline = duration > 0 ? started + duration : Infinity;
+    let width;
+    let height;
+    let burstIndex = Math.floor(rand(0, types.length));
+    let lastTime = started;
+    let nextLaunch = started;
+    let frame;
+
+    function resize() {
+      width = window.innerWidth;
+      height = window.innerHeight;
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      gpu.resize(width, height, ratio);
+    }
+
+    function stop() {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', resize);
+      window.removeEventListener('pagehide', leave);
+      rockets.length = sparks.length = flashes.length = 0;
+      canvas.removeEventListener('webglcontextlost', stop);
+      gpu.destroy();
+      canvas.remove();
+    }
+
+    function leave(event) {
+      if (!event.persisted) stop();
+    }
+    function glowHue(hue) {
+      return (Math.round(hue / 15) * 15 + 360) % 360;
+    }
+
+    function drawTrail(particle, lineWidth, alpha) {
+      const trail = particle.trail;
+      while (trail.length && particle.age - trail[0].age > 0.55) trail.shift();
+      if (!trail.length || particle.age - trail[trail.length - 1].age >= 0.02) {
+        if (trail.length >= 28) trail.shift();
+        trail.push({ x: particle.x, y: particle.y, age: particle.age });
+      }
+      if (trail[0].age !== particle.age) gpu.trail(particle, lineWidth, alpha);
+    }
+
+    function addEmber(x, y, hue, vx = 0, vy = 0) {
+      if (sparks.length >= maxParticles) return;
+      sparks.push({
+        x, y, vx: vx + rand(-12, 12), vy: vy + rand(-8, 16),
+        age: 0, life: rand(0.35, 0.8), drag: 1.6, gravity: 35,
+        size: rand(0.6, 1), glow: glowHue(hue),
+        phase: rand(0, Math.PI * 2), twinkle: true, ember: true
+      });
+    }
+
+    function launch(now) {
+      const chance = Math.random();
+      const count = chance < 0.1 ? 3 : chance < 0.35 ? 2 : 1;
+      const center = rand(width * 0.28, width * 0.72);
+      const target = rand(height * 0.18, height * 0.4);
+      const palette = palettes[Math.floor(rand(0, palettes.length))];
+      const spacing = Math.min(width * 0.24, 240);
+      for (let i = 0; i < count && rockets.length < 4; i++) {
+        const offset = (i - (count - 1) / 2) * spacing;
+        const x = Math.max(width * 0.12, Math.min(width * 0.88, center + offset));
+        const startX = x + rand(-width * 0.06, width * 0.06);
+        const hue = palette[i % palette.length];
+        rockets.push({
+          x: startX, y: height + 10, startX, startY: height + 10, targetX: x,
+          targetY: target + rand(-height * 0.04, height * 0.04), sway: rand(-25, 25),
+          age: 0, flight: rand(1.05, 1.4), launchAt: now + i * rand(100, 180),
+          type: types[burstIndex++ % types.length], palette, trail: [],
+          hue, glow: glowHue(hue)
+        });
+      }
+      nextLaunch = now + rand(1050, 1650) + (count - 1) * 250;
+    }
+
+    function burst(rocket) {
+      const type = rocket.type;
+      const count = Math.min(burstSizes[type], maxParticles - sparks.length);
+      const scale = Math.min(width, height, 900);
+      const speed = scale * rand(0.3, 0.4);
+      const rotation = rand(0, Math.PI);
+      const tilt = rand(0.5, 0.85);
+      flashes.push({ x: rocket.x, y: rocket.y, age: 0, glow: rocket.glow });
+      for (let i = 0; i < count; i++) {
+        let angle = Math.PI * 2 * i / count + rand(-0.025, 0.025);
+        let velocity = speed * Math.sqrt(rand(0.08, 1));
+        let vx;
+        let vy;
+        let life = rand(1.8, 2.8);
+        let drag = 0.95;
+        let gravity = 32;
+        const colorIndex = i % 9 === 0 ? 2 : i % 4 === 0 ? 1 : 0;
+        let hue = rocket.palette[colorIndex] + rand(-7, 7);
+
+        if (type === 'ring') {
+          velocity = speed * rand(0.95, 1.03);
+          const x = Math.cos(angle) * velocity;
+          const y = Math.sin(angle) * velocity * tilt;
+          vx = x * Math.cos(rotation) - y * Math.sin(rotation);
+          vy = x * Math.sin(rotation) + y * Math.cos(rotation);
+          hue = rocket.palette[i % 2] + rand(-4, 4);
+          life = rand(2, 2.5);
+          drag = 0.7;
+          gravity = 24;
+        } else if (type === 'willow') {
+          hue = rand(38, 54);
+          velocity *= 0.9;
+          life = rand(3.2, 4.6);
+          drag = 0.5;
+          gravity = 48;
+        } else if (type === 'palm') {
+          angle = Math.PI * 2 * (i % 7) / 7 - Math.PI / 2 + rand(-0.035, 0.035);
+          velocity = speed * rand(0.65, 1.1);
+          life = rand(2.4, 3.4);
+          drag = 0.38;
+          gravity = 65;
+        }
+        sparks.push({
+          x: rocket.x, y: rocket.y,
+          vx: vx ?? Math.cos(angle) * velocity, vy: vy ?? Math.sin(angle) * velocity,
+          age: 0, life, drag, gravity, size: rand(1, 1.7), trail: [],
+          hue, glow: glowHue(hue),
+          phase: rand(0, Math.PI * 2), twinkle: type === 'willow' || Math.random() < 0.3,
+          glitter: (type === 'willow' || type === 'palm') && i % 3 === 0
+        });
+      }
+      for (let i = 0; i < 12; i++) {
+        addEmber(rocket.x, rocket.y, rocket.hue, rand(-45, 45), rand(-45, 45));
+      }
+    }
+
+    function draw(now) {
+      if (!canvas.isConnected) {
+        stop();
+        return;
+      }
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+
+      gpu.begin();
+
+      if (now < deadline && now >= nextLaunch && !document.hidden) launch(now);
+      drawRockets(now, dt);
+      drawSparks(dt);
+      drawFlashes(dt);
+      gpu.end();
+
+      if (now >= deadline && !rockets.length && !sparks.length && !flashes.length) {
+        stop();
+        return;
+      }
+      frame = requestAnimationFrame(draw);
+    }
+
+    function drawRockets(now, dt) {
+      for (let i = rockets.length - 1; i >= 0; i--) {
+        const rocket = rockets[i];
+        if (now < rocket.launchAt) continue;
+        rocket.age += dt;
+        const progress = Math.min(1, rocket.age / rocket.flight);
+        rocket.x = rocket.startX + (rocket.targetX - rocket.startX) * progress + Math.sin(progress * Math.PI) * rocket.sway;
+        rocket.y = rocket.startY + (rocket.targetY - rocket.startY) * (1 - Math.pow(1 - progress, 1.6));
+        if (progress >= 1) {
+          burst(rocket);
+          rockets.splice(i, 1);
+          continue;
+        }
+        drawTrail(rocket, 1.7, 0.85);
+        gpu.glow(rocket.glow, rocket.x, rocket.y, 14, 0.85);
+        if (Math.random() < dt * 35) addEmber(rocket.x, rocket.y, rand(35, 55), 0, rand(10, 35));
+      }
+    }
+
+    function drawSparks(dt) {
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const spark = sparks[i];
+        spark.age += dt;
+        if (spark.age >= spark.life) {
+          sparks.splice(i, 1);
+          continue;
+        }
+        const drag = Math.exp(-spark.drag * dt);
+        spark.vx *= drag;
+        spark.vy = spark.vy * drag + spark.gravity * dt;
+        spark.x += spark.vx * dt;
+        spark.y += spark.vy * dt;
+        const progress = spark.age / spark.life;
+        let alpha = Math.pow(1 - progress, 0.65);
+        if (spark.twinkle && progress > 0.35) {
+          const pulse = Math.sin(spark.age * 22 + spark.phase);
+          alpha *= 0.25 + 0.75 * pulse ** 8;
+        }
+        if (!spark.ember) {
+          drawTrail(spark, spark.size * (1 - progress * 0.5), alpha);
+        }
+        const size = spark.size * (spark.ember ? 7 : 9);
+        gpu.glow(spark.glow, spark.x, spark.y, size, alpha);
+        gpu.core(spark.x, spark.y, alpha);
+        if (spark.glitter && progress > 0.15 && Math.random() < dt * 3) {
+          addEmber(spark.x, spark.y, 45, spark.vx * 0.08, spark.vy * 0.08);
+        }
+      }
+    }
+
+    function drawFlashes(dt) {
+      for (let i = flashes.length - 1; i >= 0; i--) {
+        const flash = flashes[i];
+        flash.age += dt;
+        if (flash.age >= 0.28) {
+          flashes.splice(i, 1);
+          continue;
+        }
+        const size = 50 + flash.age * 140;
+        const alpha = (1 - flash.age / 0.28) * 0.8;
+        gpu.glow(flash.glow, flash.x, flash.y, size, alpha);
+      }
+    }
+
+    resize();
+    canvas.addEventListener('webglcontextlost', stop);
+    window.addEventListener('resize', resize);
+    window.addEventListener('pagehide', leave);
+    frame = requestAnimationFrame(draw);
+  }
+
   function checkDate() {
     const nowLocal = new Date();
     const nowJST = new Date(nowLocal.toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
@@ -11209,7 +12831,7 @@
     if (holiday === "christmas") {
       snowEffect(25000);
     } else if (holiday === "newyear") {
-      // fireworksEffect(25000);
+      fireworksEffect(25000);
       return;
     }
 
@@ -11265,6 +12887,16 @@
     (function(open) {
       XMLHttpRequest.prototype.open = function(method, url) {
         this._url = url;
+        this._watcherThread = false;
+        this._watcherPartial = false;
+        if (threadWatcher && currentThreadId) {
+          try {
+            const target = new URL(String(url), location.href);
+            this._watcherThread = target.origin === location.origin &&
+              new RegExp(`^/${currentBoard}/res/${currentThreadId}(?:\\+\\d+)?\\.html$`).test(target.pathname);
+            this._watcherPartial = this._watcherThread && /\+\d+\.html$/.test(target.pathname);
+          } catch (e) {}
+        }
 
         if (currentThreadId) {
           const base = `/res/${currentThreadId}`;
@@ -11283,12 +12915,27 @@
 
     (function(send) {
       XMLHttpRequest.prototype.send = function() {
+        let parsedResponse = null;
+        if (this._watcherThread) {
+          const started = Date.now();
+          this.addEventListener('loadend', () => {
+            const status = this.status;
+            const html = status === 200 ? this.responseText : '';
+            const lastModified = status === 200 ? this.getResponseHeader('Last-Modified') || '' : '';
+            const partialRequest = this._watcherPartial;
+            const response = parsedResponse;
+            setTimeout(() => document.dispatchEvent(new CustomEvent('ts-thread-response', {
+              detail: { status, html, started, parsedResponse: response, lastModified, partialRequest }
+            })), 0);
+          }, { once: true });
+        }
+
         this.addEventListener('load', () => {
           if (this._monitored) {
             if (this.status === 200) {
               const lastModified = this.getResponseHeader("Last-Modified");
               if (checkSync(lastModified)) {
-                syncPostStatus(this.responseText);
+                parsedResponse = syncPostStatus(this.responseText);
                 headerBar.syncThreadStats();
               } else {
                   headerBar.updateNewCount(0);
@@ -11352,6 +12999,7 @@
     const doc = parser.parseFromString(responseText, "text/html");
     const currentPosts = document.querySelectorAll('div.post.reply');
     const updatePosts = doc.querySelectorAll('div.post.reply');
+    const parsedResponse = { doc, replies: updatePosts };
     const postCount = updatePosts.length;
     const lastPost = currentPosts[currentPosts.length - 1];
     const isTruncated = !responseText.trim().toLowerCase().endsWith('</html>');
@@ -11378,7 +13026,7 @@
       }
     }
 
-    if (postCount === 0) return;
+    if (postCount === 0) return parsedResponse;
 
     const updatePostIds = new Set();
     let seenRed = false;
@@ -11708,6 +13356,7 @@
         headerBar.setArchiveState(isArchivedNow);
       }
     }
+    return parsedResponse;
   }
 
   function addDeletedIcon(post) {
@@ -12175,17 +13824,55 @@
   const outboxObjectUrls = new WeakMap();
   const outboxVideoThumbnails = new WeakMap();
   let outboxLocked = false;
+  let outboxImportingFiles = false;
   let outboxNextPostId = 1;
   let outboxDragSession = null;
   let outboxRenderPending = false;
 
-  function getOutboxPanel() {
+  function getOutboxPanel(form) {
+    if (form) return { type: form.id === 'mbReplyForm' ? 'mobile' : 'desktop', form };
     const mobileForm = document.getElementById('mbReplyForm');
     if (mobileForm && (document.documentElement.matches('html.mobile-style, html.mobile-style-new') || checkMobile())) {
       return { type: 'mobile', form: mobileForm };
     }
     const qr = document.getElementById('quick-reply');
     return { type: 'desktop', form: qr || document.querySelector('form[name="post"]') };
+  }
+
+  async function addFilesToOutbox(files, panel) {
+    if (!postOutbox || outboxLocked || outboxImportingFiles || !panel?.form) return false;
+    const selectedFiles = Array.from(files || []);
+    if (!selectedFiles.length) return false;
+
+    outboxImportingFiles = true;
+    const releasePostButtonLock = lockPostButtons(panel.form);
+    try {
+      const firstPost = saveDraft({ panel, createNext: false });
+      if (!firstPost) return false;
+      let post = firstPost;
+
+      for (let i = 0; i < selectedFiles.length; i++) {
+        if (i > 0) {
+          post = saveDraft({ panel, insertAt: outboxStore.activeIndex + 1 });
+          if (!post) return false;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (outboxLocked || panel.form.isConnected === false || outboxStore.posts[outboxStore.activeIndex]?._outboxId !== post._outboxId) return false;
+        clearDraftFile(panel);
+        if (!addFileToContainer(panel.form, selectedFiles[i])) return false;
+
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (outboxLocked || outboxStore.posts[outboxStore.activeIndex]?._outboxId !== post._outboxId) return false;
+      }
+
+      const firstIndex = outboxStore.posts.findIndex(entry => entry._outboxId === firstPost._outboxId);
+      if (firstIndex >= 0) loadDraft(firstIndex, panel);
+      return true;
+    } finally {
+      releasePostButtonLock();
+      outboxImportingFiles = false;
+    }
   }
 
   function getOutboxFieldRoot(panel) {
@@ -12248,7 +13935,7 @@
       if (mb && mb.files && mb.files.length) return mb.files[0];
     }
 
-    const thumb = document.querySelector('.file-thumbs .tmb-container');
+    const thumb = form.querySelector('.file-thumbs .tmb-container');
     if (thumb) {
       const f = $(thumb).data('file-ref');
       if (f) return f;
@@ -12293,17 +13980,7 @@
     }
   }
 
-  function getOutboxVideoThumbnail(file) {
-    const cached = outboxVideoThumbnails.get(file);
-    if (cached) return cached.status === 'ready' ? cached.url : '';
-
-    const sourceUrl = getOutboxFileUrl(file);
-    if (!sourceUrl) {
-      outboxVideoThumbnails.set(file, { status: 'failed', url: '' });
-      return '';
-    }
-
-    const entry = { status: 'pending', url: '', cleanup: null };
+  function captureVideoThumbnail(sourceUrl, onReady, onFailure) {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
@@ -12325,10 +14002,9 @@
     const finish = (thumbnailUrl) => {
       if (done) return;
       done = true;
-      entry.status = thumbnailUrl ? 'ready' : 'failed';
-      entry.url = thumbnailUrl || '';
       cleanup();
-      if (thumbnailUrl) updateOutboxVideoThumbnail(file, thumbnailUrl);
+      if (thumbnailUrl) onReady(thumbnailUrl);
+      else onFailure();
     };
 
     const fail = () => finish('');
@@ -12357,15 +14033,52 @@
       captureFrame();
     };
 
-    entry.cleanup = cleanup;
-    outboxVideoThumbnails.set(file, entry);
     video.addEventListener('loadedmetadata', seekFrame);
     video.addEventListener('loadeddata', captureFrame);
     video.addEventListener('seeked', captureFrame);
     video.addEventListener('error', fail);
     timer = setTimeout(fail, 5000);
-    video.src = sourceUrl;
-    video.load();
+    try {
+      video.src = sourceUrl;
+      video.load();
+    } catch (e) {
+      fail();
+    }
+    return () => {
+      if (done) return;
+      done = true;
+      cleanup();
+    };
+  }
+
+  function getOutboxVideoThumbnail(file) {
+    const cached = outboxVideoThumbnails.get(file);
+    if (cached) return cached.status === 'ready' ? cached.url : '';
+
+    const sourceUrl = getOutboxFileUrl(file);
+    if (!sourceUrl) {
+      outboxVideoThumbnails.set(file, { status: 'failed', url: '' });
+      return '';
+    }
+
+    const entry = { status: 'pending', url: '', cleanup: null };
+    outboxVideoThumbnails.set(file, entry);
+    try {
+      const cancelCapture = captureVideoThumbnail(sourceUrl, thumbnailUrl => {
+        if (entry.status !== 'pending') return;
+        entry.status = 'ready';
+        entry.url = thumbnailUrl;
+        entry.cleanup = null;
+        updateOutboxVideoThumbnail(file, thumbnailUrl);
+      }, () => {
+        if (entry.status !== 'pending') return;
+        entry.status = 'failed';
+        entry.cleanup = null;
+      });
+      if (entry.status === 'pending') entry.cleanup = cancelCapture;
+    } catch (e) {
+      entry.status = 'failed';
+    }
     return '';
   }
 
@@ -12481,7 +14194,7 @@
     const form = panel.form;
     if (!form) return;
 
-    document.querySelectorAll('.file-thumbs .tmb-container .remove-btn').forEach((btn) => btn.click());
+    form.querySelectorAll('.file-thumbs .tmb-container .remove-btn').forEach((btn) => btn.click());
 
     const fileInput = form.querySelector('input[type="file"]');
     if (fileInput) fileInput.value = '';
@@ -12532,10 +14245,10 @@
     return true;
   }
 
-  function saveDraft() {
+  function saveDraft(options = {}) {
     if (!postOutbox || outboxLocked) return;
 
-    const panel = getOutboxPanel();
+    const panel = options.panel || getOutboxPanel();
     if (panel.type === 'desktop' && panel.form && !panel.form.querySelector('#outbox-row')) {
       addOutboxPanel(panel.form);
     }
@@ -12544,19 +14257,29 @@
     const post = readDraftFields(panel);
     if (!post) return;
 
-    const hasActive = outboxStore.activeIndex >= 0;
+    const hasActive = outboxStore.activeIndex >= 0 && outboxStore.activeIndex < outboxStore.posts.length;
     const empty = !post.body && !post.name && !post.email && !post.subject && !post.embed && !post.file;
 
     if (hasActive) {
-      if (!empty) {
+      if (!empty || options.createNext === false) {
         setDraftFile(outboxStore.posts[outboxStore.activeIndex], post.file);
         outboxStore.posts[outboxStore.activeIndex] = post;
       }
     } else {
       outboxStore.posts.push(post);
+      outboxStore.activeIndex = outboxStore.posts.length - 1;
     }
 
-    const latest = outboxStore.posts[outboxStore.posts.length - 1] || { name: '', email: '', randfn: false, filename: '' };
+    document.body.classList.add('outbox-has-posts');
+    if (options.createNext === false) {
+      renderDraftList();
+      return outboxStore.posts[outboxStore.activeIndex];
+    }
+
+    const insertAt = options.insertAt ?? outboxStore.posts.length;
+    const latest = options.insertAt === undefined
+      ? outboxStore.posts[outboxStore.posts.length - 1] || { name: '', email: '', randfn: false, filename: '' }
+      : post;
     const blank = {
       name: latest.name,
       email: latest.email,
@@ -12566,20 +14289,19 @@
       file: null
     };
 
-    outboxStore.posts.push(ensurePostId(blank));
-    outboxStore.activeIndex = outboxStore.posts.length - 1;
-    document.body.classList.add('outbox-has-posts');
+    outboxStore.posts.splice(insertAt, 0, ensurePostId(blank));
+    outboxStore.activeIndex = insertAt;
     writeDraftFields(panel, blank);
     renderDraftList();
+    return blank;
   }
 
-  function loadDraft(index) {
+  function loadDraft(index, panel = getOutboxPanel()) {
     if (outboxLocked) return;
-    const panel = getOutboxPanel();
     if (!panel.form) return;
     if (index < 0 || index >= outboxStore.posts.length) return;
 
-    if (outboxStore.activeIndex >= 0) saveActiveDraft();
+    if (outboxStore.activeIndex >= 0) saveActiveDraft(panel);
     outboxStore.activeIndex = index;
     writeDraftFields(panel, outboxStore.posts[index]);
     renderDraftList();
@@ -12626,8 +14348,7 @@
     renderDraftList();
   }
 
-  function saveActiveDraft() {
-    const panel = getOutboxPanel();
+  function saveActiveDraft(panel = getOutboxPanel()) {
     if (!panel.form) return;
     if (outboxStore.activeIndex < 0 || outboxStore.activeIndex >= outboxStore.posts.length) return;
 
@@ -12945,6 +14666,10 @@
   function addOutboxPanel(qr) {
     if (!qr || qr.querySelector('#outbox-row')) return;
 
+    qr.querySelectorAll('input[type="file"]').forEach((input) => {
+      input.multiple = true;
+    });
+
     const uploadSettings = qr.querySelector('#upload_settings');
     if (!uploadSettings) return;
 
@@ -13034,6 +14759,8 @@
     if (!checkMobile() && !document.getElementById('mbReplyForm')) return;
 
     waitForElement('#mbReplyForm', (mbForm) => {
+      const mbFileInput = mbForm.querySelector('#mbFileInput');
+      if (mbFileInput) mbFileInput.multiple = true;
       if (mbForm.querySelector('#mb-outbox-container')) return;
 
       const embedInput = mbForm.querySelector('input[name="embed"]');
@@ -13298,6 +15025,10 @@
       .sort((a, b) => b.bitrate - a.bitrate)
       .slice(0, MAX_VARIANT_ATTEMPTS);
 
+      if (!candidates.length && typeof video.url === 'string' && video.url) {
+        candidates.push({ url: video.url });
+      }
+
       if (!candidates.length) return null;
 
       const sizes = [];
@@ -13358,6 +15089,40 @@
           504: 'Gateway Timeout'
         };
         return codes[status] || 'Error';
+      }
+
+      function selectTweetMedia(media, number, kind) {
+        let items;
+        let bucketKind = null;
+        if (Array.isArray(media.all) && media.all.length) {
+          items = media.all;
+        } else {
+          const photos = Array.isArray(media.photos) ? media.photos : [];
+          const videos = Array.isArray(media.videos) ? media.videos : [];
+          if (photos.length && videos.length) {
+            throw new Error(`Cannot determine attachment order for ${kind} ${number}`);
+          }
+          if (photos.length) {
+            items = photos;
+            bucketKind = 'photo';
+          } else {
+            items = videos;
+            bucketKind = 'video';
+          }
+        }
+
+        const item = items[number - 1];
+        if (!item) throw new Error(`${kind === 'photo' ? 'Photo' : 'Video'} ${number} was not found`);
+
+        const itemType = typeof item.type === 'string' ? item.type : null;
+        const matchesKind = kind === 'photo'
+          ? (itemType ? itemType === 'photo' : bucketKind === 'photo')
+          : (itemType ? itemType === 'video' || itemType === 'gif' : bucketKind === 'video');
+        if (!matchesKind) {
+          const actualKind = itemType || bucketKind || 'unknown';
+          throw new Error(`Attachment ${number} is ${actualKind}, not ${kind} media`);
+        }
+        return item;
       }
 
       async function fetchGM(url, headers) {
@@ -13424,10 +15189,29 @@
 
       let tweetData = null;
       const tweetMatch = url.match(TWEET_LINK_RE);
+      let tweetPhotoNumber = null;
+      let tweetVideoNumber = null;
       if (tweetMatch) {
+        const photoMatch = url.match(/\/status\/\d+\/photo\/([^/?#]*)\/?(?:[?#].*)?$/i);
+        const videoMatch = url.match(/\/status\/\d+\/video\/([^/?#]*)\/?(?:[?#].*)?$/i);
+        const mediaMatch = photoMatch || videoMatch;
+        if (mediaMatch) {
+          const mediaNumber = Number(mediaMatch[1]);
+          const mediaType = photoMatch ? 'photo' : 'video';
+          if (!/^\d+$/.test(mediaMatch[1]) || !Number.isSafeInteger(mediaNumber) || mediaNumber < 1) {
+            throw new Error(`Invalid ${mediaType} number`);
+          }
+          if (photoMatch) tweetPhotoNumber = mediaNumber;
+          else tweetVideoNumber = mediaNumber;
+        }
         try {
           tweetData = await fetchTweetData(encodeURIComponent(tweetMatch[1]) + '/status/' + tweetMatch[2]);
         } catch (e) {
+          if (tweetPhotoNumber !== null || tweetVideoNumber !== null) {
+            const mediaType = tweetPhotoNumber !== null ? 'Photo' : 'Video';
+            const mediaNumber = tweetPhotoNumber !== null ? tweetPhotoNumber : tweetVideoNumber;
+            throw new Error(`${mediaType} ${mediaNumber} lookup failed: ${e.message || e}`);
+          }
           tweetData = null;
         }
       }
@@ -13492,18 +15276,35 @@
 
       let tweetResult = null;
       if (tweetData) {
-        const videos = tweetData.media && tweetData.media.videos;
-        if (videos && videos.length) {
+        const media = tweetData.media || {};
+        if (tweetPhotoNumber !== null) {
+          const photo = selectTweetMedia(media, tweetPhotoNumber, 'photo');
+          if (!photo.url) throw new Error(`Photo ${tweetPhotoNumber} was not found`);
+          url = photo.url;
+        } else if (tweetVideoNumber !== null) {
+          const video = selectTweetMedia(media, tweetVideoNumber, 'video');
           try {
-            tweetResult = await pickTweetVideo(videos[0], tryFetch);
+            tweetResult = await pickTweetVideo(video, tryFetch);
           } catch (e) {
-            tweetResult = null;
+            throw new Error(`Video ${tweetVideoNumber} could not be fetched: ${e.message || e}`);
           }
-        }
-        if (!tweetResult) {
-          const photos = tweetData.media && tweetData.media.photos;
-          if (photos && photos.length && photos[0].url) {
-            url = photos[0].url;
+          if (!tweetResult) throw new Error(`Video ${tweetVideoNumber} could not be fetched`);
+        } else {
+          const videos = media.videos;
+          if (videos && videos.length) {
+            try {
+              tweetResult = await pickTweetVideo(videos[0], tryFetch);
+            } catch (e) {
+              tweetResult = null;
+            }
+          }
+          if (!tweetResult) {
+            const photos = Array.isArray(media.photos)
+              ? media.photos
+              : (Array.isArray(media.all) ? media.all.filter(item => item.type === 'photo') : []);
+            if (photos.length && photos[0].url) {
+              url = photos[0].url;
+            }
           }
         }
       }
@@ -13585,7 +15386,10 @@
         filename = `@${bskyData.handle}-bsky-${bskyData.rkey}-0${extMatch ? extMatch[0] : ''}`;
       } else if (formatFilenames && tweetData && tweetData.author && tweetData.author.screen_name && tweetData.id) {
         const extMatch = filename.match(/\.[a-z0-9]+$/i);
-        filename = `@${tweetData.author.screen_name}-${tweetData.id}${extMatch ? extMatch[0] : ''}`;
+        const mediaSuffix = tweetPhotoNumber !== null
+          ? `-photo-${tweetPhotoNumber}`
+          : (tweetVideoNumber !== null ? `-video-${tweetVideoNumber}` : '');
+        filename = `@${tweetData.author.screen_name}-${tweetData.id}${mediaSuffix}${extMatch ? extMatch[0] : ''}`;
       } else if (formatFilenames && pixivData) {
         const pixivId = String(pixivData.id);
         const suffix = filename.startsWith(pixivId) ? filename.slice(pixivId.length) : filename;
@@ -14420,6 +16224,7 @@
 
     const mainForm = document.querySelector('form[name="post"]:not(#quick-reply)');
     if (!mainForm) return;
+    initializeThemeColors();
 
     if (!mainForm.querySelector('.ts-oekaki-toggle')) {
       const uploadTd = mainForm.querySelector('#upload_settings td') || mainForm.querySelector('#upload td');
@@ -14766,7 +16571,7 @@
     if (isChristmas) {
       snowEffect();
     } else if (isNewYear) {
-      // fireworksEffect();
+      fireworksEffect();
     }
 
     let lastOption = sortSelect.querySelector('option[value="last:desc"]');
@@ -14806,12 +16611,11 @@
         updateLoadingText();
       }, 400);
 
-      const latest = JSON.parse(localStorage.getItem("Thread Settings") || '{}');
-      if (!latest.lastPosts) latest.lastPosts = {};
-      if (!latest.lastPosts[currentBoard]) latest.lastPosts[currentBoard] = {};
-      const stored = latest.lastPosts[currentBoard];
+      const settingsSnapshot = JSON.parse(localStorage.getItem("Thread Settings") || '{}');
+      const stored = { ...(settingsSnapshot.lastPosts?.[currentBoard] || {}) };
 
       const threadTimes = new Map();
+      const cacheUpdates = new Map();
 
       for (let i = 0; i < mixEls.length; i++) {
         const mixEl = mixEls[i];
@@ -14840,7 +16644,7 @@
                 if (matches.length > 0) {
                   const lastModified = Number(matches[matches.length - 1][1]);
                   threadTimes.set(threadId, lastModified);
-                  stored[threadId] = { replies, lastModified };
+                  cacheUpdates.set(threadId, { replies, lastModified });
                 } else if (stored[threadId]) {
                   threadTimes.set(threadId, stored[threadId].lastModified);
                 } else {
@@ -14865,6 +16669,29 @@
 
       await fetchQueue(5);
 
+      await updateWatcherSettings(latest => {
+        const boardCache = latest.lastPosts?.[currentBoard] || {};
+        let changed = false;
+
+        for (const [threadId, update] of cacheUpdates) {
+          const current = boardCache[threadId];
+          const initial = stored[threadId];
+          if (current && (!initial || current.replies !== initial.replies || current.lastModified !== initial.lastModified)) {
+            const currentLastModified = Number(current.lastModified);
+            if (Number.isFinite(currentLastModified)) threadTimes.set(threadId, currentLastModified);
+            continue;
+          }
+          boardCache[threadId] = update;
+          changed = true;
+        }
+
+        if (changed) {
+          if (!latest.lastPosts) latest.lastPosts = {};
+          latest.lastPosts[currentBoard] = boardCache;
+        }
+        return changed;
+      });
+
       for (let i = 0; i < mixEls.length; i++) {
         const mixEl = mixEls[i];
         const threadId = mixEl.dataset.id;
@@ -14873,39 +16700,46 @@
         }
       }
 
-      latest.lastPosts[currentBoard] = stored;
-      localStorage.setItem("Thread Settings", JSON.stringify(latest));
-
       clearInterval(loadingInterval);
       lastOption.textContent = baseText;
 
       sortSelect.dispatchEvent(new Event('change'));
     }
 
-    (function cleanup() {
-      const latest = JSON.parse(localStorage.getItem("Thread Settings") || '{}');
+    updateWatcherSettings(latest => {
+      if (visibleThreadIds.size === 0) return false;
 
+      const watchedThreadIds = new Set();
+      const watched = latest.watchedThreads || {};
+      for (const key of Object.keys(watched)) {
+        const entry = watched[key];
+        if (entry?.board === currentBoard && /^\d+$/.test(String(entry.id)) && key === `${entry.board}/${entry.id}`) {
+          watchedThreadIds.add(String(entry.id));
+        }
+      }
+
+      let changed = false;
       if (latest.lastPosts?.[currentBoard]) {
         const stored = latest.lastPosts[currentBoard];
         for (const storedId of Object.keys(stored)) {
           if (!visibleThreadIds.has(storedId)) {
             delete stored[storedId];
+            changed = true;
           }
         }
-        latest.lastPosts[currentBoard] = stored;
       }
 
       if (latest.lastReadPosts?.[currentBoard]) {
         const readStored = latest.lastReadPosts[currentBoard];
         for (const storedId of Object.keys(readStored)) {
-          if (!visibleThreadIds.has(storedId)) {
+          if (!visibleThreadIds.has(storedId) && !watchedThreadIds.has(storedId)) {
             delete readStored[storedId];
+            changed = true;
           }
         }
       }
-
-      localStorage.setItem("Thread Settings", JSON.stringify(latest));
-    })();
+      return changed;
+    });
 
     sortSelect.addEventListener('change', () => {
       if (sortSelect.value === 'last:desc') {
@@ -14947,13 +16781,7 @@
     const posts = document.querySelector('form[name="postcontrols"]');
     if (!host || !posts) return;
     if (!currentThreadId) {
-      updateStyleAttribute();
-      computeStyleColors();
-      hookChangeStyle();
-      window.addEventListener('style-loaded', () => {
-        updateStyleAttribute();
-        computeStyleColors();
-      });
+      initializeThemeColors();
     }
     const opener = document.createElement('a');
     opener.id = 'ts-gallery-open';
@@ -15563,7 +17391,7 @@
           return;
         }
 
-        if (threadPage && postOutbox && matchKeybind(ev, kbPostOutbox)) {
+        if ((threadPage || indexPage) && postOutbox && matchKeybind(ev, kbPostOutbox)) {
           ev.preventDefault();
           saveDraft();
           return;
@@ -15634,6 +17462,7 @@
       {
         label: "Navigation",
         settings: [
+          { key: "threadWatcher", label: "Thread Watcher", description: "Track unread replies in watched threads" },
           { key: "rememberLastRead", label: "Remember Last Read Post", description: "Remember last read post per thread" },
           { key: "showUnreadLine", label: "Unread Line", description: "Show a line below the last read post" },
           { key: "scrollMarker", label: "Scroll Markers", description: "Add scrollbar markers for your posts and replies to them" },
@@ -15781,6 +17610,7 @@
       kbPostOutbox: { ctrl: false, alt: true, shift: false, key: "n" },
       enableGallery: true,
       kbGallery: { ctrl: false, alt: false, shift: false, key: "g" },
+      threadWatcher: true,
     };
 
     let threadSettings = {};
@@ -15810,6 +17640,7 @@
         enableThreading: latest.enableThreading,
         lastPosts: latest.lastPosts,
         lastReadPosts: latest.lastReadPosts,
+        watchedThreads: latest.watchedThreads,
         headerFixed: latest.headerFixed,
         headerAutohide: latest.headerAutohide,
         headerHideScroll: latest.headerHideScroll,
@@ -16084,7 +17915,7 @@
 
     $("#kbOptions").val(formatKeybind(threadSettings.kbOptions));
 
-    if (isChristmas) {
+    if (isChristmas || isNewYear) {
       content.css('position', 'relative');
 
       const controls = $(`
@@ -16098,13 +17929,17 @@
         ">
         <label for="persistentEffect" style="text-decoration: underline; cursor: pointer;">
           <input type="checkbox" id="persistentEffect" name="persistentEffect">Effect</label>
+        ${isChristmas ? `
         <label for="persistentDecor" style="text-decoration: underline; cursor: pointer;">
           <input type="checkbox" id="persistentDecor" name="persistentDecor">Decor</label>
+        ` : ''}
         </div>
       `);
 
       $('#persistentEffect', controls).prop('checked', !!threadSettings.persistentEffect);
-      $('#persistentDecor', controls).prop('checked', !!threadSettings.persistentDecor);
+      if (isChristmas) {
+        $('#persistentDecor', controls).prop('checked', !!threadSettings.persistentDecor);
+      }
 
       content.append(controls);
     }
@@ -16263,6 +18098,7 @@
 
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
+          initializeThreadWatcher();
           initializeHeaderBar();
           initializeGallery();
           initializeKeybinds();
@@ -16292,6 +18128,9 @@
           if (redirect404(archiveUrl)) return;
         }
       }
+      if (!isBoardIndex && !catalogMatch) {
+        initializeThreadWatcher();
+      }
       initializeMediaResize();
       initializeOutbox();
       initializeGallery();
@@ -16303,6 +18142,7 @@
     if (isBoardIndex || catalogMatch) {
       requestAnimationFrame(() => {
         requestAnimationFrame(() => {
+          initializeThreadWatcher();
           initializeTowerTunes();
           if (!isBoardIndex) return;
           initializeImageConverter();

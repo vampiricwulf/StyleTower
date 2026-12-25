@@ -1,3 +1,19 @@
+### v1.0.41
+*2026-12-24*
+
+- **Holotower TS 3.0 support**: TS's new Thread Watcher moves your watched threads out of the site's list into its own settings, which left the Watched panel, Purge 404s, Auto-Purge and exports with nothing to work on. They now read and update TS's list
+- **One watcher, with or without TS**: the Watched panel stands in for both TS's Thread Watcher panel and the site's hover menu, and looks and works the same whether or not TS is running
+  - Hover a board link in the header for that board's threads, or click the eye button for every board
+  - Drag it by its title bar and it stays open until you close it
+  - Refresh and close buttons; Purge 404s removes only the threads listed
+  - With TS, unread counts come from TS, and gone threads link to the archive at your last read post
+- **Replies to (You) are red** in the Watched panel and on the eye button, with the number of replies in the badge's tooltip
+- **Auto-Purge 404 Threads** with TS: removes a thread as soon as TS finds it gone, without extra requests
+- **Watch Thread on Reply** adds the thread to TS's list right away
+- If TS is uninstalled, the watch list it kept goes back to the site's watcher
+- Fixed the Watched panel closing when you remove the thread you are on
+- Tests: both watch lists, hover, drag, refresh, replies to (You), purging through TS and the hand-back (313 tests)
+
 ### v1.0.40
 *2026-12-02*
 

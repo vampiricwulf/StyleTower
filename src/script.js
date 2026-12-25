@@ -273,7 +273,7 @@
         "QR Button Image": ["", "Image URL (or data URI) that replaces the floating Quick Reply button icon. Leave empty to keep the site's icon."],
         "Watch Thread on Reply": [false, "Automatically adds the thread to the thread watcher when posting a reply."],
         "Auto-Purge 404 Threads": [
-            1, "Remove watched threads that are gone (404) from the watch list. Off: only the Purge 404s button in the Watched panel does it. When Found: as soon as the panel finds one. In the Background: also checks the watched threads every 10 minutes while a Holotower page is open (one tab checks for all).", [{
+            1, "Remove watched threads that are gone (404) from the watch list. Off: only the Purge 404s button in the Watched panel does it. When Found: as soon as one is found. In the Background: also checks the watched threads every 10 minutes while a Holotower page is open (one tab checks for all). Holotower TS's Thread Watcher keeps checking by itself, so with it both remove a thread as soon as TS finds it gone.", [{
                 name: "Off",
                 value: 1
             }, {
@@ -976,6 +976,7 @@
                 }
                 guard("initThreadFooter", $SS.initThreadFooter);
                 guard("initWatchButton", $SS.initWatchButton);
+                guard("initTSReclaim", $SS.initTSReclaim);
                 guard("initWatchBackgroundCheck", $SS.initWatchBackgroundCheck);
                 guard("initMarkerMagnify", $SS.initMarkerMagnify);
                 // Remember QR comments
@@ -2317,6 +2318,13 @@
                 var board = $SS.location.board,
                     threadId = $SS.getThreadId();
                 if (!board || !threadId) return;
+                // TS 3.0's own link writes TS's list at once; watch_js would
+                // reach it on the next page load
+                var tsLink = document.querySelector("#watch-thread a[data-ts-watch]");
+                if (tsLink) {
+                    if (/^\s*watch/i.test(tsLink.textContent)) tsLink.click();
+                    return;
+                }
                 var watchData = $SS.localJSON.get("watch_js") || {};
                 var bc = watchData[board] || {};
                 bc.threads = bc.threads || {};
@@ -2329,20 +2337,120 @@
                 }
             } catch (e) {}
         },
+        /* Holotower TS 3.0's Thread Watcher takes the watch list over: on
+           load it moves watch_js into its "Thread Settings" watchedThreads
+           ({"board/id": {board, id, readAt, title, unread, you, dead}}),
+           polls the threads and counts what is unread. The Watched panel
+           shows either list; TS's own panel is hidden (General.css). Valid
+           entries by key, parsed only when the stored string changed */
+        tsWatched: function () {
+            var raw = null, out = {}, all;
+            try { raw = localStorage.getItem("Thread Settings"); } catch (e) {}
+            if ($SS._tsWatch && $SS._tsWatch.raw === raw) return $SS._tsWatch.threads;
+            try { all = JSON.parse(raw); } catch (e) {}
+            var stored = all && all.watchedThreads;
+            if (stored && typeof stored === "object")
+                Object.keys(stored).forEach(function (key) {
+                    var t = stored[key];
+                    if (!t || !/^[\w-]+$/.test(t.board) || !/^\d+$/.test(t.id) || key !== t.board + "/" + t.id) return;
+                    var url = "/" + t.board + "/res/" + t.id + ".html";
+                    if (t.dead) {
+                        // Where TS links a gone thread: the archive, at the last read post
+                        var read = (((all.lastReadPosts || {})[t.board] || {})[t.id] || {}).postId;
+                        if (all.rememberLastRead === false) read = t.readId;
+                        url = "https://archive.holotower.org/" + t.board + "/thread/" + t.id + (/^[1-9]\d*$/.test(String(read)) ? "#p" + read : "");
+                    }
+                    var title = String(t.title || ""), prefix = "/" + t.board + "/ - ";
+                    if (title.indexOf(prefix) === 0) title = title.slice(prefix.length);
+                    out[key] = { board: t.board, id: String(t.id), url: url, since: +t.readAt || 0, checked: +t.updatedAt || 0,
+                        fresh: +t.unread || 0, you: +t.you || 0, dead: !!t.dead, title: title === String(t.id) ? "" : title };
+                });
+            $SS._tsWatch = { raw: raw, threads: out };
+            return out;
+        },
+        /* Takes threads off TS's list, then done(how many went). TS changes
+           its settings under this lock, waiting a tick for other tabs'
+           writes to arrive; it re-renders its header counts on
+           ts-last-read-change */
+        tsRemove: function (keys, done) {
+            var save = function () {
+                var all = $SS.localJSON.get("Thread Settings"), n = 0;
+                if (!all || !all.watchedThreads) return;
+                keys.forEach(function (k) {
+                    if (!all.watchedThreads[k]) return;
+                    delete all.watchedThreads[k];
+                    n++;
+                });
+                if (!n) return;
+                // Not written (storage full): stop, or Auto-Purge would go again on the render
+                try { localStorage.setItem("Thread Settings", JSON.stringify(all)); } catch (e) { return; }
+                document.dispatchEvent(new Event("ts-last-read-change"));
+                $SS.refreshWatchButton();
+                if (done) done(n);
+            };
+            if (!navigator.locks) return save();
+            navigator.locks.request("ts-watcher-state", function () {
+                return new Promise(function (resolve) { setTimeout(resolve, 0); }).then(save);
+            });
+        },
+        /* TS gone (uninstalled) leaves its list behind, with nobody polling
+           it: back to watch_js, as TS itself does when its watcher is turned
+           off. Only once the page was visible for a while without TS's
+           watcher (TS starts on animation frames, so not in a hidden tab);
+           should TS still come, its next load takes the list over again */
+        TS_GONE_CHECK: 30000,
+        initTSReclaim: function () {
+            var seen = 0, check = function () {
+                var ts = $SS.tsWatched(), keys = Object.keys(ts);
+                if (!keys.length || document.getElementById("ts-watcher")) return;
+                seen = document.hidden ? 0 : seen + 1;
+                if (seen < 2) {
+                    setTimeout(check, $SS.TS_GONE_CHECK);
+                    return;
+                }
+                var raw = $SS.siteSetting("watch_js", true);
+                try { localStorage.setItem("watch_js", raw); } catch (e) { return; }
+                $SS.tsRemove(keys);
+            };
+            setTimeout(check, $SS.TS_GONE_CHECK);
+        },
+        // TS re-rendered its watcher: a poll, a read post, a change here or in another tab
+        onTSWatch: function () {
+            $SS.refreshWatchButton();
+            // Its polls find the gone threads. A visible tab does it, so the notice is seen
+            if (!document.hidden && $SS.deadWatched().length) $SS.watchChecked();
+        },
+        /* A saved site value as the site stores it, for exports and Save.
+           The watch list includes TS's threads, in the site's format, which
+           TS takes in on the load after an import or Restore. checked: seen
+           up to TS's last check, for the site to count on from there */
+        siteSetting: function (key, checked) {
+            var raw = localStorage[key], ts = key === "watch_js" ? $SS.tsWatched() : {}, ids = Object.keys(ts);
+            if (!ids.length) return raw;
+            var data = $SS.localJSON.get(key);
+            if (!data || typeof data !== "object") data = {};
+            ids.forEach(function (k) {
+                var t = ts[k], bc = data[t.board] = data[t.board] || {};
+                (bc.threads = bc.threads || {})[t.id] = (checked && Math.max(t.since, t.checked)) || t.since || Date.now();
+                (bc.slugs = bc.slugs || {})[t.id] = "/" + k.replace("/", "/res/") + ".html";
+            });
+            return JSON.stringify(data);
+        },
         /* Watched Threads: a header button (eye, with the count) that opens a
-           panel of the threads the site's watch.js keeps in localStorage
+           panel of the watched threads: TS's (tsWatched), or those the site's watch.js keeps in localStorage
            "watch_js" ({board: {threads: {id: ms}, slugs: {id: path}}}). The
            site only lists them in a menu that opens while hovering a board
            link in the header, which is easy to miss and closes as soon as
            the mouse leaves that link */
         watchedThreads: function () {
-            var data = $SS.localJSON.get("watch_js"), list = [];
-            if (!data || typeof data !== "object") return list;
+            var data = $SS.localJSON.get("watch_js"), ts = $SS.tsWatched(),
+                list = Object.keys(ts).map(function (k) { return ts[k]; });
+            if (!data || typeof data !== "object") data = {};
             Object.keys(data).forEach(function (board) {
                 var bc = data[board], threads = bc && bc.threads;
                 if (!threads || typeof threads !== "object") return;
                 Object.keys(threads).forEach(function (id) {
-                    if (!threads[id]) return;
+                    if (!threads[id] || ts[board + "/" + id]) return;
                     var slug = bc.slugs && typeof bc.slugs[id] === "string" && bc.slugs[id].charAt(0) === "/" ? bc.slugs[id] : "/" + board + "/res/" + id + ".html";
                     list.push({ board: board, id: id, url: slug, since: +threads[id] || 0 });
                 });
@@ -2355,10 +2463,12 @@
             var own = document.querySelector("#watch-thread a");
             if (own && $SS.location.board === board && $SS.getThreadId() === String(id) && /stop watching/i.test(own.textContent)) {
                 own.click();
-                return;
-            }
+                // TS's link leaves watch_js alone, which can still hold the
+                // thread too (watched before TS was up)
+                if (!own.hasAttribute("data-ts-watch")) return;
+            } else if ($SS.tsWatched()[board + "/" + id]) $SS.tsRemove([board + "/" + id]);
             var data = $SS.localJSON.get("watch_js");
-            if (!data || !data[board] || !data[board].threads) return;
+            if (!data || !data[board] || !data[board].threads || !data[board].threads[id]) return;
             delete data[board].threads[id];
             $SS.localJSON.set("watch_js", data);
         },
@@ -2388,7 +2498,12 @@
             var boards = {}, site = null, total = 0, now = Date.now(),
                 open = !!document.getElementById("st-watch-panel"),
                 gone = $SS._watchUnwatched || {};
-            list.forEach(function (t) { (boards[t.board] = boards[t.board] || []).push(t); });
+            var ts = $SS.tsWatched();
+            list.forEach(function (t) {
+                // TS counts its own threads
+                if (ts[t.board + "/" + t.id]) total += t.dead ? 0 : t.fresh;
+                else (boards[t.board] = boards[t.board] || []).push(t);
+            });
             Object.keys(boards).forEach(function (b) {
                 var own = 0, known = boards[b].every(function (t) {
                     var s = $SS.watchShown(t);
@@ -2411,6 +2526,7 @@
         },
         // Remembers what a thread unwatched in this tab last counted
         noteUnwatched: function (board, id) {
+            if ($SS.tsWatched()[board + "/" + id]) return; // never in the site's number
             var s = $SS.watchShown({ board: board, id: id });
             ($SS._watchUnwatched = $SS._watchUnwatched || {})[board + "/" + id] = { board: board, fresh: s && !s.dead && s.fresh || 0 };
         },
@@ -2419,10 +2535,17 @@
             if (!btn) return;
             var list = $SS.watchedThreads(), n = list.length, count = btn.querySelector(".st-watch-count"),
                 fresh = n ? $SS.watchNewTotal(list) : 0, newEl = btn.querySelector(".st-watch-new");
-            count.textContent = n ? String(n) : "";
-            newEl.textContent = fresh ? "+" + fresh : "";
+            // Only on a change: TS looks its header over on every write in it
+            var put = function (el, text) { if (el.textContent !== text) el.textContent = text; };
+            put(count, n ? String(n) : "");
+            put(newEl, fresh ? "+" + fresh : "");
             btn.classList.toggle("st-watch-some", n > 0);
             btn.classList.toggle("st-watch-has-new", fresh > 0);
+            // Replies to you, as far as the panel has checked
+            btn.classList.toggle("st-watch-you", fresh > 0 && list.some(function (t) {
+                var s = $SS.watchShown(t);
+                return !!(s && !s.dead && s.you && s.since === t.since);
+            }));
             btn.title = "Watched Threads" + (fresh ? " (" + fresh + " new " + (fresh === 1 ? "post" : "posts") + ")" : "");
             var panel = document.getElementById("st-watch-panel");
             if (panel) $SS.renderWatchPanel(panel);
@@ -2436,12 +2559,31 @@
         watchStatusFor: function (t) {
             return $SS._watchStatus[t.board + "/" + t.id] || null;
         },
-        // What a row shows: while a thread is re-checked, what was known
+        // What a row shows: while a thread is re-checked, what was known.
+        // For TS's threads the counts are TS's (it knows which posts were
+        // read); the check adds the replies and the last post's time
         watchShown: function (t) {
-            var s = $SS.watchStatusFor(t);
-            return s && s.pending ? s.prev : s;
+            var s = $SS.watchStatusFor(t), ts = $SS.tsWatched()[t.board + "/" + t.id];
+            if (s && s.pending) s = s.prev;
+            if (!ts) return s;
+            s = s || {};
+            return { since: ts.since, at: s.at, fresh: ts.fresh, you: ts.you, dead: ts.dead || !!s.dead,
+                title: s.title || ts.title, replies: s.replies, last: s.last, locked: s.locked };
         },
-        fetchWatchStatus: function (list, done) {
+        /* How many of the posts (thread JSON) reply to one of yours: not your
+           own, and with a quote link (>>id, or >>>/board/id) to a post in
+           the site's own_posts ({board: [ids]}) */
+        countRepliesToYou: function (board, posts) {
+            var own = $SS.localJSON.get("own_posts") || {},
+                mine = function (b, id) { return Array.isArray(own[b]) && own[b].map(String).indexOf(String(id)) !== -1; };
+            return posts.filter(function (p) {
+                if (!p.com || mine(board, p.no)) return false;
+                var link = /<a\b[^>]*>\s*(?:&gt;|>){2}(?:(?:&gt;|>)\s*\/([\w-]+)\/)?(\d+)/gi, m;
+                while ((m = link.exec(p.com))) if (mine(m[1] || board, m[2])) return true;
+                return false;
+            }).length;
+        },
+        fetchWatchStatus: function (list, done, force) {
             var fetchFn = window.fetch, now = Date.now(), queue, left;
             if (typeof fetchFn !== "function") return;
             queue = list.filter(function (t) {
@@ -2449,7 +2591,7 @@
                 if (!st) return true;
                 if (st.pending) return false;
                 // Stale, or seen again since (the count starts over)
-                return now - st.at > 30000 || st.since !== t.since;
+                return force || now - st.at > 30000 || st.since !== t.since;
             });
             if (!queue.length) {
                 if (done) done();
@@ -2473,9 +2615,11 @@
                         if (res.status === 404) return { dead: true, title: prev && !prev.pending && prev.title || "" };
                         if (!res.ok) throw new Error(res.status);
                         return res.json().then(function (j) {
-                            var posts = (j && j.posts) || [], op = posts[0] || {}, last = posts[posts.length - 1] || {};
+                            var posts = (j && j.posts) || [], op = posts[0] || {}, last = posts[posts.length - 1] || {},
+                                fresh = posts.filter(function (p) { return p.time > t.since / 1000; });
                             return {
-                                fresh: posts.filter(function (p) { return p.time > t.since / 1000; }).length,
+                                fresh: fresh.length,
+                                you: $SS.countRepliesToYou(t.board, fresh),
                                 replies: Math.max(0, posts.length - 1),
                                 last: last.time ? last.time * 1000 : 0,
                                 title: text(op.sub) || text(op.com).slice(0, 80),
@@ -2519,20 +2663,26 @@
                 return !!(st && st.dead);
             });
         },
-        /* Removes the 404'd threads from the site's watch list; auto: say so
-           in a notice. Returns how many went */
+        /* Removes the 404'd threads (of one board, or all) from the watch
+           list; auto: say so in a notice. Returns how many go */
         /* The site's watcher puts a thread back on the list when a page that
            shows it is scrolled past it, 404 or not, so: auto-purge leaves a
            thread that is on this page alone (its 404 badge says enough), and
            threads purged before (any tab, the last day) go again quietly */
         WATCH_PURGED_KEY: "StyleTower.watchPurged",
-        purgeDeadWatched: function (auto) {
-            var KEY = $SS.WATCH_PURGED_KEY, purged = {}, now = Date.now(), fresh = 0, removed = 0;
+        purgeDeadWatched: function (auto, board) {
+            var KEY = $SS.WATCH_PURGED_KEY, purged = {}, now = Date.now(), fresh = 0, removed = 0,
+                ts = $SS.tsWatched(), tsKeys = [];
             try { purged = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
             Object.keys(purged).forEach(function (k) { if (now - purged[k] > 86400000) delete purged[k]; });
             $SS.deadWatched().forEach(function (t) {
                 var key = t.board + "/" + t.id;
+                if (board && t.board !== board) return;
                 if (auto && document.querySelector("#thread_" + CSS.escape(String(t.id)))) return;
+                if (ts[key]) {
+                    tsKeys.push(key);
+                    return;
+                }
                 $SS.noteUnwatched(t.board, t.id);
                 $SS.unwatchThread(t.board, t.id);
                 delete $SS._watchStatus[key];
@@ -2540,13 +2690,17 @@
                 if (!purged[key]) fresh++;
                 purged[key] = now;
             });
-            try { localStorage.setItem(KEY, JSON.stringify(purged)); } catch (e) {}
+            if (tsKeys.length) $SS.tsRemove(tsKeys, auto ? $SS.notePurged : null);
             if (removed) {
+                try { localStorage.setItem(KEY, JSON.stringify(purged)); } catch (e) {}
                 $SS.refreshWatchButton();
-                if (auto && fresh) $SS.notify({ type: "info", lifetime: 6,
-                    content: "Removed " + fresh + " 404'd " + (fresh === 1 ? "thread" : "threads") + " from your watched threads." });
+                if (auto && fresh) $SS.notePurged(fresh);
             }
-            return removed;
+            return removed + tsKeys.length;
+        },
+        notePurged: function (n) {
+            $SS.notify({ type: "info", lifetime: 6,
+                content: "Removed " + n + " 404'd " + (n === 1 ? "thread" : "threads") + " from your watched threads." });
         },
         // After a check: purge when the option says so
         watchChecked: function () {
@@ -2560,7 +2714,8 @@
         watchBackgroundTick: function () {
             var KEY = "StyleTower.watchCheckedAt", last = 0;
             if ($SS.conf["Auto-Purge 404 Threads"] !== 3 || document.hidden) return false;
-            var list = $SS.watchedThreads();
+            // TS polls its own threads and marks the gone ones (onTSWatch)
+            var ts = $SS.tsWatched(), list = $SS.watchedThreads().filter(function (t) { return !ts[t.board + "/" + t.id]; });
             if (!list.length) return false;
             try { last = +localStorage.getItem(KEY) || 0; } catch (e) {}
             if (Date.now() - last < $SS.WATCH_CHECK_EVERY) return false;
@@ -2584,10 +2739,11 @@
                 badge = "<span class='st-watch-state' title='This thread is gone'>404</span>";
             } else if (shown && !shown.failed) {
                 if (shown.fresh) {
-                    cls += " st-watch-fresh";
-                    badge = "<span class='st-watch-new-count' title='New posts since you last saw this thread'>" + shown.fresh + " new</span>";
+                    cls += " st-watch-fresh" + (shown.you ? " st-watch-you" : "");
+                    badge = "<span class='st-watch-new-count' title='New posts since you last saw this thread" +
+                        (shown.you ? ", " + shown.you + (shown.you === 1 ? " reply" : " replies") + " to you" : "") + "'>" + shown.fresh + " new</span>";
                 }
-                meta = "<span class='st-watch-meta'>" + shown.replies + (shown.replies === 1 ? " reply" : " replies") +
+                if (shown.replies !== undefined) meta = "<span class='st-watch-meta'>" + shown.replies + (shown.replies === 1 ? " reply" : " replies") +
                     (shown.last ? " · " + $SS.watchAgo(shown.last) : "") + (shown.locked ? " · locked" : "") + "</span>";
             } else if (st && st.pending) {
                 badge = "<span class='st-watch-state st-watch-loading' title='Checking for new posts'>…</span>";
@@ -2604,17 +2760,28 @@
            the newest watched) and kept while it is open, and the rows are
            updated in place as checks come in, so nothing moves or is
            rebuilt under the pointer; only adding or removing a thread
-           rebuilds the list */
+           rebuilds the list. panel._mode: "click" (from the button),
+           "hover" (from a board link: only panel._board's threads) or
+           "moved" (dragged: stays until closed) */
+        watchPanelList: function (panel) {
+            return $SS.watchedThreads().filter(function (t) { return !panel._board || t.board === panel._board; });
+        },
         renderWatchPanel: function (panel) {
-            var esc = $SS.escapeHTML, list = $SS.watchedThreads(), dead = $SS.deadWatched().length,
+            var esc = $SS.escapeHTML, list = $SS.watchPanelList(panel),
                 cur = $SS.location.board + "/" + $SS.getThreadId(),
-                key = function (t) { return t.board + "/" + t.id; };
-            var head = "<span>Watched Threads</span>" +
-                (dead ? "<a class='st-watch-purge' href='javascript:;' title='Stop watching the threads that are gone'>Purge 404s (" + dead + ")</a>" : "");
+                key = function (t) { return t.board + "/" + t.id; },
+                dead = 0, busy = false;
+            list.forEach(function (t) {
+                var s = $SS.watchShown(t), st = $SS.watchStatusFor(t);
+                if (s && s.dead) dead++;
+                if (st && st.pending) busy = true;
+            });
+            var purge = dead ? "<a class='st-watch-purge' href='javascript:;' title='Stop watching the threads that are gone'>Purge 404s (" + dead + ")</a>" : "";
+            if (panel._purge !== purge) panel.querySelector(".st-watch-purge-slot").innerHTML = panel._purge = purge;
+            panel.querySelector(".st-watch-refresh").classList.toggle("fa-spin", busy);
             if (!panel._order) {
                 var rank = function (t) { var s = $SS.watchShown(t); return s && !s.dead && !s.failed && s.fresh ? 1 : 0; };
                 list.sort(function (a, b) { return rank(b) - rank(a); });
-                panel._order = list.map(key);
             } else {
                 var at = {};
                 panel._order.forEach(function (k, i) { at[k] = i; });
@@ -2622,81 +2789,151 @@
                     var x = at[key(a)], y = at[key(b)];
                     return (x === undefined ? 1e9 : x) - (y === undefined ? 1e9 : y);
                 });
-                panel._order = list.map(key);
             }
-            var rows = panel.querySelectorAll(".st-watch-row"),
+            panel._order = list.map(key);
+            var box = panel.querySelector(".st-watch-list"), rows = box.querySelectorAll(".st-watch-row"),
                 same = rows.length === list.length && list.length > 0 && list.every(function (t, i) { return rows[i].getAttribute("data-key") === key(t); });
-            if (same) {
-                // Only what changed (compared with what was written, as the
-                // browser re-serializes markup differently)
-                if (panel._head !== head) panel.querySelector(".st-watch-head").innerHTML = panel._head = head;
-                list.forEach(function (t, i) {
-                    var row = rows[i], p = $SS.watchRowParts(t, cur),
-                        link = row.querySelector(".st-watch-link"), badge = row.querySelector(".st-watch-badge");
-                    if (row.className !== p.cls) row.className = p.cls;
-                    if (row._link !== p.link) link.innerHTML = row._link = p.link;
-                    if (p.title) link.title = p.title;
-                    else link.removeAttribute("title");
-                    if (row._badge !== p.badge) badge.innerHTML = row._badge = p.badge;
-                });
-                return;
-            }
-            var html = "<div class='st-watch-head'>" + head + "</div>";
-            if (!list.length) {
-                html += "<div class='st-watch-empty'>No watched threads. Use Watch thread in a post's menu to add one.</div>";
-            } else {
-                html += list.map(function (t) {
-                    var p = $SS.watchRowParts(t, cur);
-                    return "<div class='" + p.cls + "' data-key='" + esc(key(t)) + "'>" +
-                        "<a class='st-watch-link' href='" + esc(t.url) + "'" + (p.title ? " title='" + esc(p.title) + "'" : "") + ">" + p.link + "</a>" +
-                        "<span class='st-watch-badge'>" + p.badge + "</span>" +
+            if (!same) {
+                box.innerHTML = list.length ? list.map(function (t) {
+                    return "<div data-key='" + esc(key(t)) + "'><a class='st-watch-link'></a><span class='st-watch-badge'></span>" +
                         "<a class='st-watch-remove' href='javascript:;' title='Stop watching' data-board='" + esc(t.board) + "' data-id='" + esc(t.id) + "'>×</a></div>";
-                }).join("");
+                }).join("") : "<div class='st-watch-empty'>No watched threads. Use Watch thread in a post's menu to add one.</div>";
+                rows = box.querySelectorAll("[data-key]");
             }
-            panel.innerHTML = html;
-            panel._head = head;
-            Array.prototype.forEach.call(panel.querySelectorAll(".st-watch-row"), function (row, i) {
-                var p = $SS.watchRowParts(list[i], cur);
-                row._link = p.link;
-                row._badge = p.badge;
+            // Only what changed (compared with what was written, as the
+            // browser re-serializes markup differently)
+            list.forEach(function (t, i) {
+                var row = rows[i], p = $SS.watchRowParts(t, cur),
+                    link = row.querySelector(".st-watch-link"), badge = row.querySelector(".st-watch-badge");
+                if (row.className !== p.cls) row.className = p.cls;
+                if (row._url !== t.url) link.setAttribute("href", row._url = t.url);
+                if (row._link !== p.link) link.innerHTML = row._link = p.link;
+                if (p.title) link.title = p.title;
+                else link.removeAttribute("title");
+                if (row._badge !== p.badge) badge.innerHTML = row._badge = p.badge;
+            });
+        },
+        // Checks the listed threads; the list is up at once and fills in
+        checkWatchPanel: function (panel, force) {
+            $SS.fetchWatchStatus($SS.watchPanelList(panel), $SS.watchChecked, force);
+            $SS.renderWatchPanel(panel);
+        },
+        closeWatchPanel: function () {
+            var panel = document.getElementById("st-watch-panel"), btn = document.getElementById("st-watch-btn");
+            if (panel) panel.remove();
+            if (btn) btn.classList.remove("st-watch-open");
+        },
+        // From the button, or from a board link for its threads only
+        openWatchPanel: function (anchor, board) {
+            $SS.closeWatchPanel();
+            var panel = document.createElement("div");
+            panel.id = "st-watch-panel";
+            panel._mode = board ? "hover" : "click";
+            panel._board = board || null;
+            panel.innerHTML = "<div class='st-watch-head'><span class='st-watch-name'>Watched Threads</span><span class='st-watch-purge-slot'></span>" +
+                "<a class='st-watch-refresh fa fa-refresh' href='javascript:;' title='Check now'></a>" +
+                "<a class='st-watch-close' href='javascript:;' title='Close'>×</a></div><div class='st-watch-list'></div>";
+            $SS.renderWatchPanel(panel);
+            document.body.appendChild(panel);
+            var r = anchor.getBoundingClientRect(),
+                vw = document.documentElement.clientWidth || window.innerWidth || 1024;
+            if (board) {
+                panel.style.top = Math.round(r.bottom) + "px";
+                panel.style.left = Math.round(Math.max(0, Math.min(r.left, vw - panel.offsetWidth))) + "px";
+            } else {
+                // Under the button, its right edge on the button's so it grows
+                // leftward as titles fill in (the viewport without its scrollbar)
+                document.getElementById("st-watch-btn").classList.add("st-watch-open");
+                panel.style.top = Math.round(r.bottom + 4) + "px";
+                panel.style.left = "auto";
+                panel.style.right = Math.round(Math.max(4, vw - r.right)) + "px";
+            }
+            panel.addEventListener("click", function (e) {
+                var hit = function (cls) { return e.target.closest && e.target.closest("." + cls); }, rm;
+                if (hit("st-watch-purge")) {
+                    e.preventDefault();
+                    $SS.purgeDeadWatched(false, panel._board);
+                } else if (hit("st-watch-close")) {
+                    e.preventDefault();
+                    $SS.closeWatchPanel();
+                } else if (hit("st-watch-refresh")) {
+                    e.preventDefault();
+                    // TS counts its own threads: have it look again too
+                    var tsRefresh = document.querySelector("#ts-watcher [data-watch='refresh']");
+                    if (tsRefresh) tsRefresh.click();
+                    $SS.checkWatchPanel(panel, true);
+                } else if ((rm = hit("st-watch-remove"))) {
+                    e.preventDefault();
+                    $SS.noteUnwatched(rm.getAttribute("data-board"), rm.getAttribute("data-id"));
+                    $SS.unwatchThread(rm.getAttribute("data-board"), rm.getAttribute("data-id"));
+                    setTimeout($SS.refreshWatchButton, 0);
+                }
+            });
+            $SS.bindWatchDrag(panel);
+            $SS.checkWatchPanel(panel);
+        },
+        /* Moved by its title bar, it lists every board and stays until
+           closed. Its size is read once per drag, so a move reads no layout */
+        bindWatchDrag: function (panel) {
+            var head = panel.querySelector(".st-watch-head"), dx, dy, w, h;
+            var move = function (e) {
+                if (panel._mode !== "moved") {
+                    panel._mode = "moved";
+                    if (panel._board) {
+                        panel._board = panel._order = null;
+                        $SS.checkWatchPanel(panel);
+                    }
+                    panel.style.right = "auto";
+                    w = panel.offsetWidth;
+                    h = panel.offsetHeight;
+                }
+                panel.style.left = Math.max(0, Math.min(e.clientX - dx, window.innerWidth - w)) + "px";
+                panel.style.top = Math.max(0, Math.min(e.clientY - dy, window.innerHeight - h)) + "px";
+            };
+            head.addEventListener("pointerdown", function (e) {
+                if (e.button !== 0 || e.target.closest("a")) return;
+                e.preventDefault();
+                var r = panel.getBoundingClientRect();
+                dx = e.clientX - r.left;
+                dy = e.clientY - r.top;
+                w = r.width;
+                h = r.height;
+                try { head.setPointerCapture(e.pointerId); } catch (er) {}
+                head.addEventListener("pointermove", move);
+            });
+            ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (type) {
+                head.addEventListener(type, function () { head.removeEventListener("pointermove", move); });
             });
         },
         toggleWatchPanel: function (open) {
-            var panel = document.getElementById("st-watch-panel"), btn = document.getElementById("st-watch-btn");
-            if (open === undefined) open = !panel;
-            if (!open) {
-                if (panel) panel.remove();
-                if (btn) btn.classList.remove("st-watch-open");
-                return;
-            }
-            if (panel || !btn) return;
-            panel = document.createElement("div");
-            panel.id = "st-watch-panel";
-            $SS.renderWatchPanel(panel);
-            document.body.appendChild(panel);
-            btn.classList.add("st-watch-open");
-            // Under the button, its right edge on the button's so it grows
-            // leftward as titles fill in (the viewport without its scrollbar)
-            var r = btn.getBoundingClientRect(),
-                vw = document.documentElement.clientWidth || window.innerWidth || 1024;
-            panel.style.top = Math.round(r.bottom + 4) + "px";
-            panel.style.left = "auto";
-            panel.style.right = Math.round(Math.max(4, vw - r.right)) + "px";
-            panel.addEventListener("click", function (e) {
-                if (e.target.closest && e.target.closest(".st-watch-purge")) {
-                    e.preventDefault();
-                    $SS.purgeDeadWatched(false);
-                    return;
-                }
-                var rm = e.target.closest && e.target.closest(".st-watch-remove");
-                if (!rm) return;
-                e.preventDefault();
-                $SS.noteUnwatched(rm.getAttribute("data-board"), rm.getAttribute("data-id"));
-                $SS.unwatchThread(rm.getAttribute("data-board"), rm.getAttribute("data-id"));
-                setTimeout($SS.refreshWatchButton, 0);
-            });
-            // Check the threads now; the list is up at once and fills in
-            $SS.fetchWatchStatus($SS.watchedThreads(), $SS.watchChecked);
+            var panel = document.getElementById("st-watch-panel"), btn = document.getElementById("st-watch-btn"),
+                own = panel && panel._mode !== "hover";
+            if (open === undefined) open = !own;
+            if (!open) $SS.closeWatchPanel();
+            else if (!own && btn) $SS.openWatchPanel(btn);
+        },
+        /* Board links with watched threads (marked by the site's watcher or
+           by TS's) open the panel on hover, in place of the menus those two
+           open. On the document: both rebuild the links as counts change */
+        watchHover: function (e) {
+            var panel = document.getElementById("st-watch-panel"), t = e.target;
+            if (panel && panel._mode !== "hover") return;
+            var link = t.closest && t.closest(".boardlist a[data-ts-watch-board], .boardlist a[data-board]"),
+                board = link && (link.getAttribute("data-ts-watch-board") || link.getAttribute("data-board")),
+                stay = function () {
+                    clearTimeout($SS._watchHide);
+                    $SS._watchHide = null;
+                };
+            if (board && $SS.watchedThreads().some(function (w) { return w.board === board; })) {
+                stay();
+                if (!panel || panel._board !== board) $SS.openWatchPanel(link, board);
+            } else if (panel && panel.contains(t)) stay();
+            else if (panel && !$SS._watchHide)
+                $SS._watchHide = setTimeout(function () {
+                    var now = document.getElementById("st-watch-panel");
+                    $SS._watchHide = null;
+                    if (now && now._mode === "hover") $SS.closeWatchPanel();
+                }, 200);
         },
         initWatchButton: function () {
             if (document.body && document.body.classList.contains("homepage-standard-mode")) return;
@@ -2719,16 +2956,28 @@
                 $SS._watchBound = true;
                 document.addEventListener("click", function (e) {
                     var panel = document.getElementById("st-watch-panel");
-                    if (panel && !panel.contains(e.target) && !(e.target.closest && e.target.closest("#st-watch-btn"))) $SS.toggleWatchPanel(false);
+                    // Not our own clicks on the hidden site link and TS's refresh
+                    if (panel && panel._mode === "click" && !panel.contains(e.target) &&
+                        !(e.target.closest && e.target.closest("#st-watch-btn, #watch-thread, #ts-watcher"))) $SS.closeWatchPanel();
                     // Watching through the site's link or TS's menu item
                     if (e.target.closest && e.target.closest("#watch-thread, .watch-remove")) setTimeout($SS.refreshWatchButton, 0);
                 }, true);
                 document.addEventListener("keydown", function (e) {
-                    if (e.key === "Escape" && document.getElementById("st-watch-panel")) $SS.toggleWatchPanel(false);
+                    if (e.key === "Escape") $SS.closeWatchPanel();
                 });
                 // Another tab watched or unwatched something
                 window.addEventListener("storage", function (e) {
-                    if (e.key === "watch_js") $SS.refreshWatchButton();
+                    if (e.key === "watch_js" || e.key === "Thread Settings") $SS.refreshWatchButton();
+                });
+                document.addEventListener("ts-watch-change", $SS.onTSWatch);
+                document.addEventListener("visibilitychange", $SS.onTSWatch);
+                document.addEventListener("mouseover", $SS.watchHover, true);
+                window.addEventListener("resize", function () {
+                    var panel = document.getElementById("st-watch-panel");
+                    if (!panel || panel._mode !== "moved") return;
+                    var r = panel.getBoundingClientRect();
+                    panel.style.left = Math.max(0, Math.min(r.left, window.innerWidth - r.width)) + "px";
+                    panel.style.top = Math.max(0, Math.min(r.top, window.innerHeight - r.height)) + "px";
                 });
                 // The site rewrites the board link's " (N)" as its polls come
                 // in; reading a few links' text is cheap enough to just look
@@ -4403,8 +4652,8 @@
                         // name or password that reads as JSON ("007", "true")
                         // into something else on the way back. Import still
                         // takes the parsed objects older exports hold
-                        if (localStorage[key])
-                            $SS.exportOptions["SavedSite." + key] = localStorage[key];
+                        var val = $SS.siteSetting(key);
+                        if (val) $SS.exportOptions["SavedSite." + key] = val;
                     } catch (e) {}
                 });
 
@@ -4899,7 +5148,7 @@
                         $("a[name=saveSiteSettings]", tOptions).bind("click", function () {
                             var count = 0;
                             chanKeys.forEach(function (key) {
-                                var val = localStorage[key];
+                                var val = $SS.siteSetting(key);
                                 if (val) {
                                     $SS.Config.set("SavedSiteSettings." + key, val);
                                     count++;

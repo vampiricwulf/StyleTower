@@ -9,16 +9,16 @@ diff instead of a full read.
 |---|---|
 | Script | Holotower TS, Greasy Fork script id 560097 (MIT, "Anonymous") |
 | Script page | https://greasyfork.org/en/scripts/560097-holotower-ts |
-| Reviewed version | **2.9** |
-| Greasy Fork version id | **2017107** |
-| Published | 2026-11-30 |
-| Reviewed | 2026-12-01 (StyleTower v1.0.29) |
-| Previous version | 2.8, version id 1980255 (2026-10-29) |
+| Reviewed version | **3.0** |
+| Greasy Fork version id | **2046937** |
+| Published | 2026-12-24 |
+| Reviewed | 2026-12-24 (StyleTower v1.0.41) |
+| Previous version | 2.9, version id 2017107 (2026-11-30) |
 
 Files:
 
 - `Holotower TS.user.js`: byte-exact copy of the reviewed build.
-- `last-review.diff`: unified diff previous -> reviewed (2.8 -> 2.9), as read.
+- `last-review.diff`: unified diff previous -> reviewed (2.9 -> 3.0), as read.
 
 ## Checking the next release
 
@@ -29,7 +29,7 @@ Files:
    `https://update.greasyfork.org/scripts/560097/<versionId>/Holotower%20TS.user.js`
    The current build is also at
    `https://update.greasyfork.org/scripts/560097/Holotower%20TS.user.js`.
-3. `diff -u "reference/holotower-ts/Holotower TS.user.js" <new>.user.js`
+3. `diff -u --strip-trailing-cr "reference/holotower-ts/Holotower TS.user.js" <new>.user.js`
 4. Read every removed line, then the changed part of the injected stylesheet
    (the `let css = \`` ... `style.textContent = css;` block inside `addStyle`).
    Stylesheet and selector changes never make the changelog.
@@ -37,7 +37,7 @@ Files:
    touches. The known touchpoints are listed below.
 6. Replace the copy here, update this table and the touchpoints.
 
-## Touchpoints checked for 2.9
+## Touchpoints checked for 3.0
 
 - Header: `.boardlist.fixed`/`.autohide`, `--header-height`, `.hb-toggle`
   placement (StyleTower link sits after the caret), `#thread_stats`. 2.9
@@ -69,3 +69,24 @@ Files:
 - Posting on index pages (2.9): TS now runs URL Upload, Filename Changer,
   image conversion and Copy text on board index pages too, so
   `syncTSPostingControls` finds them there as well.
+- Thread Watcher (3.0, option `threadWatcher`, on by default): on load TS
+  moves `watch_js` threads into `Thread Settings`.`watchedThreads`
+  (`{"board/id": {board, id, readAt, title, unread, you, dead, ...}}`) and
+  deletes them from `watch_js`; with the option off it moves them back.
+  StyleTower hides TS's panel (`#ts-watcher`, General.css) and shows its own
+  Watched panel with or without TS: it reads both lists (`tsWatched`,
+  `watchedThreads`), takes TS's `unread`/`you`/`dead` for TS's threads
+  (`readAt` does not advance as posts are read), opens on hover over
+  `a[data-ts-watch-board]` / `a[data-board]` (`watchHover`), removes under
+  TS's `ts-watcher-state` Web Lock (`tsRemove`), clicks TS's
+  `[data-watch="refresh"]`, exports in `watch_js` form (`siteSetting`) and
+  hands an uninstalled TS's list back to `watch_js` (`initTSReclaim`). New
+  features in TS's panel must be ported to be seen. Events on `document`:
+  `ts-watch-change` (TS rendered its watcher), `ts-last-read-change` (makes TS
+  render). TS replaces `#watch-thread > a` with its own link
+  (`data-ts-watch`), adds `.ts-watch-count` and `data-ts-watch-board` to
+  header board links, shows `#watch-pinned` for boards not in the header, and
+  observes the boardlist's children. Its panel `#ts-watcher` is painted with
+  `--ts-post-*`.
+- Outbox (3.0): file inputs get `multiple`; picking several files makes one
+  draft each. New Year: `canvas#fireworks-container` (fixed, z-index 9999).
